@@ -568,7 +568,13 @@ fn trailing(params: &str) -> &str {
     if let Some(t) = params.strip_prefix(':') {
         return t;
     }
-    params.split_once(" :").map(|x| x.1).unwrap_or("")
+    // IRC may leave out the ':' when the last parameter is one word: Twitch sends
+    // "PRIVMSG #chan Nice!" for one-word messages, so take that last parameter then
+    params
+        .split_once(" :")
+        .or_else(|| params.rsplit_once(' '))
+        .map(|x| x.1)
+        .unwrap_or("")
 }
 
 /// Turns one IRC line into a chat line and the channel it belongs to (None = all tabs).
@@ -947,6 +953,14 @@ mod tests {
             }
             _ => panic!("not parsed"),
         }
+    }
+
+    #[test]
+    fn one_word_message_without_colon() {
+        // Twitch drops the ':' for one-word messages; they showed up empty
+        assert_eq!(trailing("#chan Nice!"), "Nice!");
+        assert_eq!(trailing("#chan :two words"), "two words");
+        assert_eq!(trailing("#chan"), "");
     }
 
     #[test]

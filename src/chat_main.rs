@@ -70,6 +70,7 @@ struct MainActions {
     new_tab: bool,
     change_channel: Option<String>,
     clear: Option<String>,
+    reload_emotes: bool,
     toggle_search: Option<String>,
     toggle_notify: Option<String>,
     send: Option<(String, String, Platform)>,
@@ -2997,6 +2998,9 @@ impl LiveApp {
                 t.lines.clear();
             }
         }
+        if act.reload_emotes {
+            self.reload_emotes();
+        }
         if let Some(k) = act.toggle_search {
             if let Some(t) = self.chats.iter_mut().find(|t| t.login == k) {
                 t.search = if t.search.is_some() {
@@ -3844,6 +3848,11 @@ fn split_menu(ui: &mut egui::Ui, act: &mut MainActions, m: &SplitMenu) {
     });
     if ui.add(menu_entry("🧹", "Clear messages", "")).clicked() {
         act.clear = Some(key.to_string());
+        ui.close();
+    }
+    // Chatterino's "Reload channel emotes": fetch emotes and badges again, retry failed pictures
+    if ui.add(menu_entry("🔄", "Reload emotes", "")).clicked() {
+        act.reload_emotes = true;
         ui.close();
     }
     if m.mod_tools {

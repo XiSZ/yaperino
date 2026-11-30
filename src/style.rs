@@ -161,7 +161,44 @@ fn other_system_font_files(file: &str) -> &'static [&'static str] {
 pub fn install(ctx: &egui::Context) {
     // web images for emotes and badges (webp, gif, png over https)
     egui_extras::install_image_loaders(ctx);
+    // added last, so egui asks it first for http(s) pictures
+    ctx.add_bytes_loader(std::sync::Arc::new(FixMime::default()));
     apply(ctx, &Appearance::default());
+}
+
+/// Twitch serves some badge pictures (bot, sub gifter) as "binary/octet-stream", which
+/// egui's image loader refuses (a red ⚠ instead of the badge). Read such answers by
+/// their contents instead, as it already does for "application/octet-stream".
+#[derive(Default)]
+struct FixMime(egui_extras::loaders::http_loader::EhttpLoader);
+
+impl egui::load::BytesLoader for FixMime {
+    fn id(&self) -> &str {
+        egui::generate_loader_id!(FixMime)
+    }
+    fn load(&self, ctx: &egui::Context, uri: &str) -> egui::load::BytesLoadResult {
+        use egui::load::BytesPoll;
+        match self.0.load(ctx, uri)? {
+            BytesPoll::Ready { size, bytes, mime } => Ok(BytesPoll::Ready {
+                size,
+                bytes,
+                mime: mime.filter(|m| !m.starts_with("binary/")),
+            }),
+            pending => Ok(pending),
+        }
+    }
+    fn forget(&self, uri: &str) {
+        self.0.forget(uri)
+    }
+    fn forget_all(&self) {
+        self.0.forget_all()
+    }
+    fn byte_size(&self) -> usize {
+        self.0.byte_size()
+    }
+    fn has_pending(&self) -> bool {
+        self.0.has_pending()
+    }
 }
 
 /// Applies an appearance: fonts, the colour palette and the widget look.

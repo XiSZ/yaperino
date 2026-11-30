@@ -1604,6 +1604,19 @@ impl LiveApp {
         });
     }
 
+    /// Split menu > Reload emotes: global and channel emotes, badges, the account's
+    /// emotes, and every picture again (failed ones too).
+    pub(crate) fn reload_emotes(&mut self) {
+        self.ctx.forget_all_images();
+        self.global_emotes_asked = false;
+        self.global_badges_asked = false;
+        self.load_global_emotes();
+        self.load_user_emotes();
+        for (ch, id) in std::mem::take(&mut self.rooms) {
+            self.room_found(ch, id);
+        }
+    }
+
     /// A channel's Twitch id arrived: load its 7TV/BTTV/FFZ emotes and badges.
     fn room_found(&mut self, ch: String, id: String) {
         if self.rooms.get(&ch) == Some(&id) {
