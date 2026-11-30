@@ -5,21 +5,13 @@ use crate::chat::{self, ChatLine, Cmd, Event};
 use crate::emotes::{self, Store};
 use crate::platforms::{self, Links, Platform};
 
-#[path = "backup.rs"]
 mod backup;
-#[path = "chat_main.rs"]
 mod chat_main;
-#[path = "features.rs"]
 mod features;
-#[path = "modtools.rs"]
 mod modtools;
-#[path = "search.rs"]
 mod search;
-#[path = "settings_ui.rs"]
 mod settings_ui;
-#[path = "translate.rs"]
 mod translate;
-#[path = "usercard.rs"]
 mod usercard;
 use crate::browser;
 use crate::fetch::{self, FetchResult, Job};

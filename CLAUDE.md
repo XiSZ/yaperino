@@ -91,9 +91,9 @@ Network tests: `LIVE_STREAMS_TEST_LOGIN` (Chatterino login-info format), then
 |---|---|
 | `main.rs` | start-up, flags (`--screenshot`, `--web-login`, `--write-logo`, `--uninstall`), `run_from_copy`, window setup (no OS decorations) |
 | `app.rs` | `Settings` (everything saved), `LiveApp` state, `TabPage`, `ChatTab`, the live list UI, open-channel dialog, `push_line` (message limit, repeat collapse), saving / restoring tabs |
-| `chat_main.rs` (child of app) | the chat window: title bar, tab strip (drag, lock, colours, empty tabs), splits, message box, completion, emote window, chatters, pop-out windows, hotkeys (`main_hotkeys`, `popup_hotkeys`), local commands (`local_command`), `MainActions` + `apply_main_actions` |
-| `settings_ui.rs` (child of app) | the Settings window, one fn per page (15 pages, chatterino7 layout) |
-| `features.rs` (child of app) | highlights/ignores matching, logging, sounds, toasts, image uploader, plugins glue, `moderate` and `mod_command` (threads) |
+| `chat_main.rs` (child of app, in `src/app/`) | the chat window: title bar, tab strip (drag, lock, colours, empty tabs), splits, message box, completion, emote window, chatters, pop-out windows, hotkeys (`main_hotkeys`, `popup_hotkeys`), local commands (`local_command`), `MainActions` + `apply_main_actions` |
+| `settings_ui.rs` (child of app, in `src/app/`) | the Settings window, one fn per page (15 pages, chatterino7 layout) |
+| `features.rs` (child of app, in `src/app/`) | highlights/ignores matching, logging, sounds, toasts, image uploader, plugins glue, `moderate` and `mod_command` (threads) |
 | `style.rs` | theme palette, tab button, icons, `chat_lines` / `draw_line` (`ChatLook`, `LineAction`), #channel links, emote menu |
 | `chat.rs` | Twitch IRC (websocket), `ChatLine`, `Event`, `Cmd` |
 | `otherchat.rs`, `tiktokchat.rs` | Kick / YouTube chat, TikTok LIVE chat |
@@ -103,12 +103,12 @@ Network tests: `LIVE_STREAMS_TEST_LOGIN` (Chatterino login-info format), then
 | `moderation.rs` | Helix moderation: timeout/ban/unban/delete, AutoMod allow/deny, pin/unpin (`ModKind`), `get_pin`, unban requests (`unban_requests`, `resolve_unban`) + `ModCommand` (`parse_command`, `required_scope`, `run_command`, `HELP`) |
 | `eventsub.rs` | Twitch EventSub WebSocket for moderated channels: automod.message.hold/update v2, channel.unban_request.create/resolve, channel.moderate v2 (`EventSub`, `EsCmd`, `EsEvent`, `parse_notification`); subscribes per kind only with its scopes |
 | `modlog.rs` | the mod log: `Entry` (`describe`), `from_moderate`, saved per channel in `ModLogs/<channel>.jsonl` (last 5,000) |
-| `modtools.rs` (child of app) | the mod tools' app side: `sync_mod_tools` (EventSub channels, pins every minute), `on_eventsub`, the unban requests and mod log windows, `pin_bar` |
+| `modtools.rs` (child of app, in `src/app/`) | the mod tools' app side: `sync_mod_tools` (EventSub channels, pins every minute), `on_eventsub`, the unban requests and mod log windows, `pin_bar` |
 | `rules.rs` | regex highlights, ignores, the filter language (`parse_filter`, `eval`) |
 | `hotkeys.rs` | `ACTIONS` (27, Chatterino defaults + Ctrl+J/Ctrl+L), parse/format, `pressed` |
 | `plugins.rs` | Lua 5.4 plugins (`c2` API subset, permissions, sandbox) |
 | `emotes.rs` | Twitch / 7TV / BTTV / FFZ / Kick emotes and badges |
-| `translate.rs` (child of app) | message translation: Google (keyless) or DeepL (own key), `parse_google` / `parse_deepl`, the throttled queue (`Translator`), message menu > Translate, split menu > Auto-translate |
+| `translate.rs` (child of app, in `src/app/`) | message translation: Google (keyless) or DeepL (own key), `parse_google` / `parse_deepl`, the throttled queue (`Translator`), message menu > Translate, split menu > Auto-translate |
 | `namehistory.rs` | the usercard's previous names: logs.ivr.fi, fallback logs.zonian.dev, by Twitch user id; cached for the session |
 | `spell.rs` | spellcheck of the message box: `LANGUAGES`, `dictionaries` (English built in from `assets/dictionaries`, others downloaded once from wooorm/dictionaries into Dictionaries/, all loaded in the background), `Dicts`, `misspelled` (what chat leaves alone), `suggestions` |
 | `linkpreview.rs` | links in chat: `link_of` (which words are links), the hover preview (`ui`, fetched from the site in the background, cached), `from_html` (Open Graph / title) |

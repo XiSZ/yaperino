@@ -228,7 +228,7 @@ Start options, mainly for testing:
 
 - `--screenshot <file.png>`: draw built-in sample data (no network, made-up channels) once and
   save a picture. The `LIVE_STREAMS_SHOT_*` environment variables pick what the picture shows
-  (theme, open menus, Settings pages and more; see `src/app.rs` and `src/chat_main.rs`).
+  (theme, open menus, Settings pages and more; see `src/app.rs` and `src/app/chat_main.rs`).
   Pictures go in `shots/`, which git ignores.
 - `--write-logo <folder>`: write the logo as PNG and ICO. The logo is drawn in `src/logo.rs`.
 - `--web-login kick|youtube` and `--uninstall` are used by the program itself.
