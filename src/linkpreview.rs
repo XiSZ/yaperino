@@ -98,21 +98,102 @@ pub fn host_of(url: &str) -> String {
         .to_string()
 }
 
+/// Whether every address of the link's host is on the internet. A link anyone posts in chat
+/// must not make the app knock on the person's router or other machines at home (the
+/// preview loads on hover), so loopback, private, link-local and similar addresses are out.
+/// shortcut: the name is looked up here and again by ureq (DNS rebinding could still swap
+/// it in between); pin the address in ureq's resolver if that ever matters.
+fn is_public(url: &str) -> bool {
+    use std::net::{IpAddr, ToSocketAddrs};
+    let Ok(uri) = url.parse::<ureq::http::Uri>() else {
+        return false;
+    };
+    let Some(host) = uri.host() else {
+        return false;
+    };
+    let port = uri
+        .port_u16()
+        .unwrap_or(if uri.scheme_str() == Some("http") {
+            80
+        } else {
+            443
+        });
+    let Ok(addrs) = (host.trim_matches(['[', ']']), port).to_socket_addrs() else {
+        return false;
+    };
+    let public = |ip: IpAddr| match ip {
+        IpAddr::V4(v) => {
+            let o = v.octets();
+            !(v.is_loopback()
+                || v.is_private()
+                || v.is_link_local()
+                || v.is_unspecified()
+                || v.is_broadcast()
+                || v.is_documentation()
+                || o[0] == 0
+                || (o[0] == 100 && o[1] & 0xc0 == 64))
+        }
+        IpAddr::V6(v) => {
+            let s0 = v.segments()[0];
+            match v.to_ipv4_mapped() {
+                Some(v4) => !(v4.is_loopback() || v4.is_private() || v4.is_link_local()),
+                None => {
+                    !(v.is_loopback()
+                        || v.is_unspecified()
+                        || s0 & 0xfe00 == 0xfc00
+                        || s0 & 0xffc0 == 0xfe80)
+                }
+            }
+        }
+    };
+    let mut any = false;
+    for a in addrs {
+        if !public(a.ip()) {
+            return false;
+        }
+        any = true;
+    }
+    any
+}
+
 /// Asks the website (a few seconds at most, the first 512 KB of a page).
 fn fetch(url: &str) -> Option<Preview> {
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .timeout_global(Some(Duration::from_secs(6)))
+        // redirects are followed below, so each address is checked
+        .max_redirects(0)
+        .http_status_as_error(false)
         .build()
         .into();
-    let mut r = agent
-        .get(url)
-        .header(
-            "User-Agent",
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Yaperino link preview",
-        )
-        .header("Accept-Language", "en")
-        .call()
-        .ok()?;
+    let mut url = url.to_string();
+    let mut hops = 0;
+    let mut r = loop {
+        if !is_public(&url) {
+            return None;
+        }
+        let r = agent
+            .get(&url)
+            .header(
+                "User-Agent",
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Yaperino link preview",
+            )
+            .header("Accept-Language", "en")
+            .call()
+            .ok()?;
+        if !r.status().is_redirection() {
+            break r;
+        }
+        hops += 1;
+        let to = r.headers().get("location")?.to_str().ok()?;
+        if hops > 5 {
+            return None;
+        }
+        url = absolute(to, &url);
+    };
+    if !r.status().is_success() {
+        return None;
+    }
+    let url = url.as_str();
     let kind = r
         .headers()
         .get("content-type")
@@ -136,14 +217,18 @@ fn fetch(url: &str) -> Option<Preview> {
         .limit(512 * 1024)
         .read_to_string()
         .ok()?;
-    let p = from_html(&html, url);
+    let mut p = from_html(&html, url);
+    // the page's picture is loaded too: the same rule
+    p.image = p.image.filter(|i| is_public(i));
     (!p.title.is_empty() || p.image.is_some()).then_some(p)
 }
 
 /// The page's Open Graph / Twitter card tags, else its <title>.
 pub fn from_html(html: &str, url: &str) -> Preview {
     let mut meta: HashMap<String, String> = HashMap::new();
-    let lower = html.to_lowercase();
+    // ASCII only: full lowercasing can change a character's length, and the offsets
+    // found in `lower` are used to slice `html`
+    let lower = html.to_ascii_lowercase();
     let mut at = 0;
     while let Some(i) = lower[at..].find("<meta") {
         let start = at + i;
@@ -187,7 +272,7 @@ pub fn from_html(html: &str, url: &str) -> Preview {
 
 /// An attribute's value in a tag (quoted with " or ').
 fn attr(tag: &str, name: &str) -> Option<String> {
-    let lower = tag.to_lowercase();
+    let lower = tag.to_ascii_lowercase();
     let mut from = 0;
     while let Some(i) = lower[from..].find(name) {
         let s = from + i;
@@ -276,6 +361,43 @@ pub fn link_of(word: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn links_to_home_machines_are_never_fetched() {
+        for url in [
+            "http://127.0.0.1/",
+            "http://localhost:8080/x",
+            "http://192.168.1.1/",
+            "http://10.0.0.5/admin",
+            "http://172.16.0.1/",
+            "http://169.254.169.254/latest",
+            "http://100.64.0.1/",
+            "http://0.0.0.0/",
+            "http://[::1]/",
+            "http://[fe80::1]/",
+            "http://[fd00::1]/",
+            "http://[::ffff:192.168.0.1]/",
+        ] {
+            assert!(!is_public(url), "{url}");
+        }
+        assert!(is_public("https://8.8.8.8/"));
+        assert!(is_public("http://[2606:4700:4700::1111]/"));
+    }
+
+    #[test]
+    #[ignore]
+    fn redirects_are_followed() {
+        // http -> https://www.
+        let p = fetch("http://wikipedia.org/").expect("a preview");
+        assert!(!p.title.is_empty());
+    }
+
+    #[test]
+    fn letters_that_grow_when_lowercased_dont_shift_the_tags() {
+        // İ is 2 bytes but lowercases to 3: offsets from a full lowercase would be off
+        let html = "<html><body>İİİİİİİİ<meta property=\"og:title\" content=\"Hello\"></body>";
+        assert_eq!(from_html(html, "https://example.com/").title, "Hello");
+    }
 
     #[test]
     fn links_are_found_in_chat_words() {
