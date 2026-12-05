@@ -80,6 +80,10 @@ pub struct Translator {
     last_sent: Option<Instant>,
     /// Tabs whose auto-translation failed: said once, until one works again.
     failed: HashSet<String>,
+    /// After an auto-translation fails (the service refuses, too many requests), auto ones
+    /// wait: a minute, doubling up to 15 minutes, until one works again. Asked ones still go.
+    paused_until: Option<Instant>,
+    pause: Duration,
     shot_done: bool,
 }
 
@@ -422,7 +426,13 @@ impl LiveApp {
         {
             return;
         }
-        let Some(req) = t.queue.pop_front() else {
+        let paused = t.paused_until.is_some_and(|u| Instant::now() < u);
+        let next = if paused {
+            t.queue.iter().position(|r| r.manual)
+        } else {
+            Some(0)
+        };
+        let Some(req) = next.and_then(|i| t.queue.remove(i)) else {
             return;
         };
         t.busy = true;
@@ -454,12 +464,26 @@ impl LiveApp {
         match r {
             Ok(t) => {
                 self.translator.failed.remove(&req.group);
+                self.translator.pause = Duration::ZERO;
+                self.translator.paused_until = None;
+                // shortcut: forgets everything at 5,000; an LRU if people miss old ones
+                if self.translator.cache.len() >= 5000 {
+                    self.translator.cache.clear();
+                }
                 self.translator
                     .cache
                     .insert(format!("{}|{}", req.target, req.key), t.clone());
                 self.show_translation(&req, &t);
             }
             Err(e) => {
+                if !req.manual {
+                    let t = &mut self.translator;
+                    t.pause =
+                        (t.pause * 2).clamp(Duration::from_secs(60), Duration::from_secs(900));
+                    t.paused_until = Some(Instant::now() + t.pause);
+                    // what waited would be old news by then
+                    t.queue.retain(|r| r.manual);
+                }
                 if req.manual {
                     self.insert_after(&req.group, &req.key, format!("Translation failed: {e}"));
                 } else if self.translator.failed.insert(req.group.clone()) {
