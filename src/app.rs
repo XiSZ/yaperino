@@ -2423,15 +2423,23 @@ impl LiveApp {
                 }
             }
             if let Some(video) = self.yt_videos.get(&g).cloned() {
-                if !self.readers.contains_key(&(g.clone(), Platform::YouTube)) {
+                // the reader keeps its video id: a new stream is a new video, and the reader
+                // of the ended one would never see its chat
+                let reading = self
+                    .readers
+                    .get(&(g.clone(), Platform::YouTube))
+                    .and_then(|r| r.downcast_ref::<(String, crate::otherchat::Reader)>())
+                    .map(|(v, _)| v.as_str());
+                if reading != Some(video.as_str()) {
                     let r = crate::otherchat::youtube(
                         g.clone(),
-                        video,
+                        video.clone(),
                         self.other_tx.clone(),
                         self.ctx.clone(),
                     );
+                    // replacing the old one drops it, which stops it
                     self.readers
-                        .insert((g.clone(), Platform::YouTube), Box::new(r));
+                        .insert((g.clone(), Platform::YouTube), Box::new((video, r)));
                 }
             }
             let tiktok = self

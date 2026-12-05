@@ -447,12 +447,17 @@ pub fn youtube(group: String, video_id: String, tx: Sender<Event>, ctx: egui::Co
             let _ = tx.send(e);
             ctx.request_repaint();
         };
+        // the same error again (an ended stream, every 30 s) is said once
+        let mut last: Option<String> = None;
         while !stop2.load(Ordering::Relaxed) {
             if let Err(e) = youtube_session(&group, &video_id, &stop2, &emit) {
-                emit(Event::Line(
-                    group.clone(),
-                    ChatLine::System(format!("YouTube chat: {e}")),
-                ));
+                if last.as_deref() != Some(e.as_str()) {
+                    emit(Event::Line(
+                        group.clone(),
+                        ChatLine::System(format!("YouTube chat: {e}")),
+                    ));
+                    last = Some(e);
+                }
                 for _ in 0..30 {
                     if stop2.load(Ordering::Relaxed) {
                         return;
