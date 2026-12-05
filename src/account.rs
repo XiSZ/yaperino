@@ -308,9 +308,10 @@ pub fn device_refresh(saved: &SavedDevice) -> Result<SavedDevice, String> {
     }
 }
 
-/// Turns a saved device sign-in into an account, renewing it when needed.
-pub fn from_device(saved: &SavedDevice) -> Result<(Account, SavedDevice), String> {
-    let mut saved = saved.clone();
+/// Turns a saved device sign-in into an account, renewing it when needed. `saved` gets the
+/// renewed tokens even when a later step fails: Twitch's refresh token works only once, so
+/// losing the new one would sign the account out.
+pub fn from_device(saved: &mut SavedDevice) -> Result<Account, String> {
     let v = match validate(&saved.token) {
         Check::Valid(v) => v,
         Check::Invalid if saved.refresh.is_empty() => {
@@ -320,7 +321,7 @@ pub fn from_device(saved: &SavedDevice) -> Result<(Account, SavedDevice), String
             ));
         }
         Check::Invalid => {
-            saved = device_refresh(&saved)?;
+            *saved = device_refresh(saved)?;
             match validate(&saved.token) {
                 Check::Valid(v) => v,
                 _ => return Err("Twitch sign-in expired; please sign in again".into()),
@@ -330,25 +331,22 @@ pub fn from_device(saved: &SavedDevice) -> Result<(Account, SavedDevice), String
     };
     saved.username = v.login.clone();
     saved.user_id = v.user_id.clone();
-    Ok((
-        Account {
-            source: Source::Device,
-            login: v.login,
-            user_id: v.user_id,
-            client_id: saved.client_id.clone(),
-            token: saved.token.clone(),
-            refresh: Some(saved.refresh.clone()),
-            scopes: v.scopes,
-        },
-        saved,
-    ))
+    Ok(Account {
+        source: Source::Device,
+        login: v.login,
+        user_id: v.user_id,
+        client_id: saved.client_id.clone(),
+        token: saved.token.clone(),
+        refresh: Some(saved.refresh.clone()),
+        scopes: v.scopes,
+    })
 }
 
 /// For network tests: an account from LIVE_STREAMS_TEST_LOGIN (Chatterino login-info format).
 #[cfg(test)]
 pub fn test_account() -> Option<Account> {
-    let s = parse_login_info(&std::env::var("LIVE_STREAMS_TEST_LOGIN").ok()?)?;
-    from_device(&s).ok().map(|(a, _)| a)
+    let mut s = parse_login_info(&std::env::var("LIVE_STREAMS_TEST_LOGIN").ok()?)?;
+    from_device(&mut s).ok()
 }
 
 #[cfg(test)]

@@ -545,7 +545,8 @@ fn tab_key(p: Platform, name: &str) -> String {
 
 /// Results from the account loader and the device sign-in, which run off the UI thread.
 enum AccountMsg {
-    Loaded(Result<(Account, Option<SavedDevice>), String>),
+    /// The account, and the saved sign-in with any renewed tokens (kept even on an error).
+    Loaded(Result<Account, String>, Option<SavedDevice>),
     DeviceCode {
         device_code: String,
         user_code: String,
@@ -1201,13 +1202,12 @@ impl LiveApp {
         let tx = self.acc_tx.clone();
         let ctx = self.ctx.clone();
         std::thread::spawn(move || {
+            let mut saved = saved;
             let r = match mode {
-                AccountMode::Moltorino | AccountMode::Device => {
-                    account::from_device(&saved).map(|(a, s)| (a, Some(s)))
-                }
+                AccountMode::Moltorino | AccountMode::Device => account::from_device(&mut saved),
                 AccountMode::Off => Err("off".into()),
             };
-            let _ = tx.send(AccountMsg::Loaded(r));
+            let _ = tx.send(AccountMsg::Loaded(r, Some(saved)));
             ctx.request_repaint();
         });
     }
@@ -1288,21 +1288,23 @@ impl LiveApp {
     fn poll_account(&mut self) {
         while let Ok(msg) = self.acc_rx.try_recv() {
             match msg {
-                AccountMsg::Loaded(r) => {
+                AccountMsg::Loaded(r, saved) => {
                     self.account_loading = false;
-                    match r {
-                        Ok((acc, saved)) => {
-                            // keep renewed tokens
-                            if let Some(s) = saved {
-                                if let Some(e) = self
-                                    .settings
-                                    .twitch_accounts
-                                    .iter_mut()
-                                    .find(|a| a.username == s.username)
-                                {
-                                    *e = s;
-                                }
+                    // keep renewed tokens, also when the check after renewing failed; by user
+                    // id, which stays the same when the account is renamed
+                    if let Some(s) = saved {
+                        if let Some(e) = self.settings.twitch_accounts.iter_mut().find(|a| {
+                            if a.user_id.is_empty() || s.user_id.is_empty() {
+                                a.username == s.username
+                            } else {
+                                a.user_id == s.user_id
                             }
+                        }) {
+                            *e = s;
+                        }
+                    }
+                    match r {
+                        Ok(acc) => {
                             self.settings.current_twitch = acc.login.clone();
                             let mut status = format!("Signed in as {}", acc.login);
                             if !acc.can_follow() {
