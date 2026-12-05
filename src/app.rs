@@ -707,6 +707,8 @@ pub struct LiveApp {
     live_open: bool,
     /// It has had the focus since it opened (losing it then closes the window).
     live_focused: bool,
+    /// Frames since the Live Streams window opened (it's moved into place during the first few).
+    live_frames: u32,
     /// The next opened channel becomes a split in the current tab (Ctrl+T).
     open_split_next: bool,
     /// Name matching: Twitch channels (follows, list, joined) still to look up on Kick,
@@ -913,6 +915,7 @@ impl LiveApp {
             change_channel: None,
             live_open: false,
             live_focused: false,
+            live_frames: 0,
             open_split_next: false,
             match_queue: VecDeque::new(),
             match_queued: HashSet::new(),

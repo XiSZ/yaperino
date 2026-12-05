@@ -3248,6 +3248,7 @@ impl LiveApp {
     pub(super) fn live_window(&mut self, ctx: &egui::Context) {
         if !self.live_open {
             self.live_focused = false;
+            self.live_frames = 0;
             return;
         }
         let title = self.title();
@@ -3258,11 +3259,17 @@ impl LiveApp {
             .with_min_inner_size([360.0, 240.0]);
         // open centred on the main window, so on the monitor Yaperino is on (Windows would
         // put it on the primary one); set only at opening, so it can still be moved
-        // shortcut: lands off-centre when the two monitors use different Windows scaling,
-        // move it once on its first frame by the scale ratio if someone reports that
-        if let Some(main) = ctx.input_for(egui::ViewportId::ROOT, |i| i.viewport().outer_rect) {
+        let main = ctx.input_for(egui::ViewportId::ROOT, |i| {
+            i.viewport().outer_rect.map(|r| (r, i.pixels_per_point))
+        });
+        if let Some((main, _)) = main {
             builder = builder.with_position((main.center() - size / 2.0).max(main.min));
         }
+        // the new window measures in its own monitor's scale, so with monitors at different
+        // Windows scaling it lands off; during its first frames, compare in screen pixels
+        // and move it where it belongs
+        self.live_frames += 1;
+        let placing = self.live_frames <= 10;
         if self.shot.is_some() {
             builder = builder.with_active(false);
         }
@@ -3271,6 +3278,18 @@ impl LiveApp {
             egui::ViewportId::from_hash_of("live-streams"),
             builder,
             |ui, _class| {
+                if let (true, Some((main, main_ppp)), Some(own)) =
+                    (placing, main, ui.ctx().input(|i| i.viewport().outer_rect))
+                {
+                    if let Some(want) =
+                        live_window_spot(main, main_ppp, own.size(), ui.ctx().pixels_per_point())
+                    {
+                        if (own.min - want).length() > 2.0 {
+                            ui.ctx()
+                                .send_viewport_cmd(egui::ViewportCommand::OuterPosition(want));
+                        }
+                    }
+                }
                 if ui.ctx().input(|i| i.viewport().close_requested()) {
                     close = true;
                 }
@@ -3297,6 +3316,26 @@ impl LiveApp {
             self.live_focused = false;
         }
     }
+}
+
+/// Where the Live Streams window goes, in its own points (`own_ppp`): centred on the main
+/// window (`main`, in the main window's points `main_ppp`), not above its top-left corner.
+/// Both are turned into screen pixels first, so monitors with different scaling still line up.
+fn live_window_spot(
+    main: egui::Rect,
+    main_ppp: f32,
+    own_size: Vec2,
+    own_ppp: f32,
+) -> Option<egui::Pos2> {
+    if main_ppp <= 0.0 || own_ppp <= 0.0 {
+        return None;
+    }
+    let main_px = egui::Rect::from_min_max(
+        (main.min.to_vec2() * main_ppp).to_pos2(),
+        (main.max.to_vec2() * main_ppp).to_pos2(),
+    );
+    let at_px = (main_px.center() - own_size * own_ppp / 2.0).max(main_px.min);
+    Some((at_px.to_vec2() / own_ppp).to_pos2())
 }
 
 /// One completion suggestion.
@@ -4247,7 +4286,9 @@ fn move_item<T>(v: &mut Vec<T>, from: usize, to: usize, shown: usize) -> usize {
 
 #[cfg(test)]
 mod tab_move_tests {
-    use super::{carousel_window, drop_before, local_command, move_item, LocalCmd};
+    use super::{
+        carousel_window, drop_before, live_window_spot, local_command, move_item, LocalCmd,
+    };
 
     #[test]
     fn dropping_a_tab_into_wrapped_rows() {
@@ -4327,6 +4368,32 @@ mod tab_move_tests {
         // dropping on its own place changes nothing
         assert_eq!(move_item(&mut v, 1, 2, 0), 0);
         assert_eq!(v, ['a', 'd', 'b', 'c']);
+    }
+
+    #[test]
+    fn the_live_window_lands_centred_on_the_main_window_at_any_scaling() {
+        use egui::{pos2, vec2, Rect};
+        // same scaling: main window on a second 2560 px monitor
+        let main = Rect::from_min_size(pos2(2560.0, 0.0), vec2(2560.0, 1440.0));
+        assert_eq!(
+            live_window_spot(main, 1.0, vec2(700.0, 820.0), 1.0),
+            Some(pos2(3490.0, 310.0))
+        );
+        // main window on a 150% monitor right of a 1920 px one (1280 points = 1920 px);
+        // the new window still measures at 100%: centre of the main window in screen pixels
+        // (2880, 540) minus half the list (350, 410)
+        let main = Rect::from_min_size(pos2(1280.0, 0.0), vec2(1280.0, 720.0));
+        assert_eq!(
+            live_window_spot(main, 1.5, vec2(700.0, 820.0), 1.0),
+            Some(pos2(2530.0, 130.0))
+        );
+        // main window smaller than the list: not above its top-left corner
+        let main = Rect::from_min_size(pos2(100.0, 100.0), vec2(400.0, 300.0));
+        assert_eq!(
+            live_window_spot(main, 1.0, vec2(700.0, 820.0), 1.0),
+            Some(pos2(100.0, 100.0))
+        );
+        assert_eq!(live_window_spot(main, 0.0, vec2(700.0, 820.0), 1.0), None);
     }
 
     #[test]
