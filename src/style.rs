@@ -169,28 +169,63 @@ pub fn install(ctx: &egui::Context) {
 /// Twitch serves some badge pictures (bot, sub gifter) as "binary/octet-stream", which
 /// egui's image loader refuses (a red ⚠ instead of the badge). Read such answers by
 /// their contents instead, as it already does for "application/octet-stream".
+/// Also retries failed downloads: egui keeps a failed picture failed until "Reload
+/// emotes", so one dropped request among hundreds left an emote as ⚠ for good.
 #[derive(Default)]
-struct FixMime(egui_extras::loaders::http_loader::EhttpLoader);
+struct FixMime(
+    egui_extras::loaders::http_loader::EhttpLoader,
+    /// failed pictures: (retries so far, when to try again)
+    egui::mutex::Mutex<std::collections::HashMap<String, (u32, Option<std::time::Instant>)>>,
+);
+
+/// How long to wait before retrying a failed picture, after `tries` retries; None: give up.
+fn retry_wait(tries: u32) -> Option<std::time::Duration> {
+    (tries < 3).then(|| std::time::Duration::from_secs(2 << tries))
+}
 
 impl egui::load::BytesLoader for FixMime {
     fn id(&self) -> &str {
         egui::generate_loader_id!(FixMime)
     }
     fn load(&self, ctx: &egui::Context, uri: &str) -> egui::load::BytesLoadResult {
-        use egui::load::BytesPoll;
-        match self.0.load(ctx, uri)? {
-            BytesPoll::Ready { size, bytes, mime } => Ok(BytesPoll::Ready {
+        use egui::load::{BytesPoll, LoadError};
+        match self.0.load(ctx, uri) {
+            Ok(BytesPoll::Ready { size, bytes, mime }) => Ok(BytesPoll::Ready {
                 size,
                 bytes,
                 mime: mime.filter(|m| !m.starts_with("binary/")),
             }),
-            pending => Ok(pending),
+            Err(LoadError::Loading(err)) => {
+                let now = std::time::Instant::now();
+                let mut failed = self.1.lock();
+                let (tries, retry_at) = failed.entry(uri.to_owned()).or_default();
+                let at = match *retry_at {
+                    Some(at) => at,
+                    None => match retry_wait(*tries) {
+                        Some(wait) => *retry_at.insert(now + wait),
+                        None => return Err(LoadError::Loading(err)),
+                    },
+                };
+                if now < at {
+                    drop(failed);
+                    ctx.request_repaint_after(at - now);
+                    return Ok(BytesPoll::Pending { size: None });
+                }
+                *tries += 1;
+                *retry_at = None;
+                drop(failed);
+                self.0.forget(uri);
+                self.0.load(ctx, uri)
+            }
+            other => other,
         }
     }
     fn forget(&self, uri: &str) {
+        self.1.lock().remove(uri);
         self.0.forget(uri)
     }
     fn forget_all(&self) {
+        self.1.lock().clear();
         self.0.forget_all()
     }
     fn byte_size(&self) -> usize {
@@ -1859,4 +1894,18 @@ pub fn emote_button(ui: &mut egui::Ui, e: &emotes::Emote) -> egui::Response {
         .map_or(max, |s| s * (max.x / s.x).min(max.y / s.y));
     img.paint_at(ui, egui::Rect::from_center_size(rect.center(), size));
     r.on_hover_text(format!("{}\n{} emote", e.name, e.provider.label()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::retry_wait;
+    use std::time::Duration;
+
+    #[test]
+    fn failed_pictures_are_retried_three_times_then_given_up() {
+        assert_eq!(retry_wait(0), Some(Duration::from_secs(2)));
+        assert_eq!(retry_wait(1), Some(Duration::from_secs(4)));
+        assert_eq!(retry_wait(2), Some(Duration::from_secs(8)));
+        assert_eq!(retry_wait(3), None);
+    }
 }

@@ -3251,10 +3251,16 @@ impl LiveApp {
             return;
         }
         let title = self.title();
+        let size = Vec2::new(700.0, 820.0);
         let mut builder = egui::ViewportBuilder::default()
             .with_title(title)
-            .with_inner_size([700.0, 820.0])
+            .with_inner_size(size)
             .with_min_inner_size([360.0, 240.0]);
+        // open centred on the main window, so on the monitor Yaperino is on (Windows would
+        // put it on the primary one); set only at opening, so it can still be moved
+        if let Some(main) = ctx.input_for(egui::ViewportId::ROOT, |i| i.viewport().outer_rect) {
+            builder = builder.with_position((main.center() - size / 2.0).max(main.min));
+        }
         if self.shot.is_some() {
             builder = builder.with_active(false);
         }
