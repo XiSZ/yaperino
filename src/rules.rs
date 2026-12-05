@@ -222,6 +222,9 @@ pub enum Expr {
     And(Box<Expr>, Box<Expr>),
     Not(Box<Expr>),
     Cmp(Box<Expr>, String, Box<Expr>),
+    /// `x matches "re"`: the pattern compiled once here (case-insensitive), not on every
+    /// message on every frame.
+    Matches(Box<Expr>, Regex),
     Text(String),
     Var(String),
     Bool(bool),
@@ -277,6 +280,11 @@ impl Parser {
             if ["==", "!=", "contains", "startswith", "endswith", "matches"].contains(&o.as_str()) {
                 self.pos += 1;
                 let right = self.value()?;
+                if let (true, Expr::Text(t)) = (o == "matches", &right) {
+                    let re = Regex::new(&format!("(?i){t}"))
+                        .map_err(|e| format!("'{t}' isn't a valid pattern: {e}"))?;
+                    return Ok(Expr::Matches(Box::new(left), re));
+                }
                 return Ok(Expr::Cmp(Box::new(left), o, Box::new(right)));
             }
         }
@@ -362,6 +370,10 @@ pub fn eval(e: &Expr, m: &FilterInput) -> bool {
             Val::Text(t) => !t.is_empty(),
             Val::List(l) => !l.is_empty(),
             Val::Bool(b) => b,
+        },
+        Expr::Matches(a, re) => match eval_val(a, m) {
+            Val::Text(x) => re.is_match(&x),
+            _ => false,
         },
         Expr::Cmp(a, op, b) => {
             let (l, r) = (eval_val(a, m), eval_val(b, m));
@@ -458,5 +470,10 @@ mod tests {
         assert!(parse_filter("author.name ==").is_err());
         assert!(parse_filter("nonsense == \"x\"").is_err());
         assert!(parse_filter("(author.name == \"x\"").is_err());
+        let m = parse_filter(r#"message.content matches "^h.llo""#).unwrap();
+        assert!(matches!(m, Expr::Matches(..)));
+        assert!(eval(&m, &msg("amy", "HELLO you")));
+        assert!(!eval(&m, &msg("amy", "oh hello")));
+        assert!(parse_filter(r#"message.content matches "a(b""#).is_err());
     }
 }
