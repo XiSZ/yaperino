@@ -48,7 +48,8 @@ regex = "1"
 # dates for chat log files
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 getrandom = "0.3"
-egui_extras = { version = "0.37", features = ["all_loaders", "http", "gif", "webp"] }
+# pictures from the web (emotes, badges, previews) in PNG/JPEG, GIF and WebP; no SVG or files
+egui_extras = { version = "0.37", features = ["http", "image", "gif", "webp"] }
 
 # Sign-in pages (Kick, YouTube) in a small login window, so no developer app is needed
 # (feature "webview")

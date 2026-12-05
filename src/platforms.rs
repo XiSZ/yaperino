@@ -117,12 +117,16 @@ fn agent() -> ureq::Agent {
         .into()
 }
 
-/// Windows' own curl.exe (Schannel). Kick's bot protection refuses Rust's TLS
-/// handshake with 403 but lets this through, as it does browsers.
+/// The system's own curl (Windows: curl.exe with Schannel). Kick's bot protection refuses
+/// Rust's TLS handshake with 403 but lets this through, as it does browsers. macOS and
+/// most Linux systems ship curl in /usr/bin.
 fn system_curl() -> Option<std::path::PathBuf> {
+    #[cfg(windows)]
     let p = std::path::PathBuf::from(std::env::var_os("WINDIR")?)
         .join("System32")
         .join("curl.exe");
+    #[cfg(not(windows))]
+    let p = std::path::PathBuf::from("/usr/bin/curl");
     p.is_file().then_some(p)
 }
 
