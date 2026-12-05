@@ -16,7 +16,7 @@
 //! - with "FilesystemRead" / "FilesystemWrite": io.open / io.lines inside the plugin's
 //!   own data folder only.
 
-use mlua::{Function, Lua, LuaOptions, RegistryKey, StdLib, Table, Value};
+use mlua::{chunk::ChunkMode, Function, Lua, LuaOptions, RegistryKey, StdLib, Table, Value};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -242,6 +242,16 @@ c2.HTTPMethod = { Get = 0, Post = 1, Put = 2, Delete = 3, Patch = 4 }
 c2.HTTPRequest = { create = function() error("this plugin didn't ask for the Network permission in info.json") end }
 "#;
 
+/// Always: no reading files outside the io sandbox (dofile, loadfile), and load takes only
+/// source text, since crafted Lua bytecode can break out of any sandbox.
+const PRELUDE_BASE: &str = r#"
+do
+  local load = load
+  _G.load = function(chunk, name, _, env) return load(chunk, name, "t", env) end
+  dofile = nil; loadfile = nil
+end
+"#;
+
 const PRELUDE_IO: &str = r#"
 do
   local open, lines = io.open, io.lines
@@ -391,82 +401,85 @@ impl Plugins {
                 })?,
             )?;
             // HTTP (Network permission): the request runs in the background; its callbacks
-            // run on a later frame
+            // run on a later frame. Without the permission there is no c2.__http at all, so
+            // a plugin can't call it past the HTTPRequest wrapper.
             let (p, tx) = (pending.clone(), http_tx.clone());
             let next_id = Rc::new(RefCell::new(0u64));
-            c2.set(
-                "__http",
-                lua.create_function(move |lua, req: Table| {
-                    let method = match req.get::<i64>("method").unwrap_or(0) {
-                        1 => "POST",
-                        2 => "PUT",
-                        3 => "DELETE",
-                        4 => "PATCH",
-                        _ => "GET",
-                    };
-                    let url: String = req.get("url")?;
-                    let payload: Option<String> = req.get("payload").ok().flatten();
-                    let timeout: u64 = req.get("timeout").unwrap_or(10_000);
-                    let mut headers: Vec<(String, String)> = Vec::new();
-                    if let Ok(h) = req.get::<Table>("headers") {
-                        for (k, v) in h.pairs::<String, String>().flatten() {
-                            headers.push((k, v));
-                        }
-                    }
-                    let key = |name: &str| -> mlua::Result<Option<RegistryKey>> {
-                        match req.get::<Option<Function>>(name)? {
-                            Some(f) => Ok(Some(lua.create_registry_value(f)?)),
-                            None => Ok(None),
-                        }
-                    };
-                    let id = {
-                        let mut n = next_id.borrow_mut();
-                        *n += 1;
-                        *n
-                    };
-                    p.borrow_mut()
-                        .insert(id, [key("success")?, key("error")?, key("fin")?]);
-                    let tx = tx.clone();
-                    std::thread::spawn(move || {
-                        let agent: ureq::Agent = ureq::Agent::config_builder()
-                            .timeout_global(Some(Duration::from_millis(
-                                timeout.clamp(500, 120_000),
-                            )))
-                            .http_status_as_error(false)
-                            .user_agent("Yaperino-plugin")
-                            .build()
-                            .into();
-                        let mut b = ureq::http::Request::builder().method(method).uri(&url);
-                        for (k, v) in &headers {
-                            b = b.header(k.as_str(), v.as_str());
-                        }
-                        let done = match b
-                            .body(payload.unwrap_or_default())
-                            .map_err(|e| e.to_string())
-                            .and_then(|r| agent.run(r).map_err(|e| e.to_string()))
-                        {
-                            Ok(mut r) => {
-                                let status = r.status().as_u16();
-                                let body = r.body_mut().read_to_string().unwrap_or_default();
-                                HttpDone {
-                                    id,
-                                    status,
-                                    body,
-                                    error: None,
-                                }
-                            }
-                            Err(e) => HttpDone {
-                                id,
-                                status: 0,
-                                body: String::new(),
-                                error: Some(e),
-                            },
+            if has(info, "Network") {
+                c2.set(
+                    "__http",
+                    lua.create_function(move |lua, req: Table| {
+                        let method = match req.get::<i64>("method").unwrap_or(0) {
+                            1 => "POST",
+                            2 => "PUT",
+                            3 => "DELETE",
+                            4 => "PATCH",
+                            _ => "GET",
                         };
-                        let _ = tx.send(done);
-                    });
-                    Ok(())
-                })?,
-            )?;
+                        let url: String = req.get("url")?;
+                        let payload: Option<String> = req.get("payload").ok().flatten();
+                        let timeout: u64 = req.get("timeout").unwrap_or(10_000);
+                        let mut headers: Vec<(String, String)> = Vec::new();
+                        if let Ok(h) = req.get::<Table>("headers") {
+                            for (k, v) in h.pairs::<String, String>().flatten() {
+                                headers.push((k, v));
+                            }
+                        }
+                        let key = |name: &str| -> mlua::Result<Option<RegistryKey>> {
+                            match req.get::<Option<Function>>(name)? {
+                                Some(f) => Ok(Some(lua.create_registry_value(f)?)),
+                                None => Ok(None),
+                            }
+                        };
+                        let id = {
+                            let mut n = next_id.borrow_mut();
+                            *n += 1;
+                            *n
+                        };
+                        p.borrow_mut()
+                            .insert(id, [key("success")?, key("error")?, key("fin")?]);
+                        let tx = tx.clone();
+                        std::thread::spawn(move || {
+                            let agent: ureq::Agent = ureq::Agent::config_builder()
+                                .timeout_global(Some(Duration::from_millis(
+                                    timeout.clamp(500, 120_000),
+                                )))
+                                .http_status_as_error(false)
+                                .user_agent("Yaperino-plugin")
+                                .build()
+                                .into();
+                            let mut b = ureq::http::Request::builder().method(method).uri(&url);
+                            for (k, v) in &headers {
+                                b = b.header(k.as_str(), v.as_str());
+                            }
+                            let done = match b
+                                .body(payload.unwrap_or_default())
+                                .map_err(|e| e.to_string())
+                                .and_then(|r| agent.run(r).map_err(|e| e.to_string()))
+                            {
+                                Ok(mut r) => {
+                                    let status = r.status().as_u16();
+                                    let body = r.body_mut().read_to_string().unwrap_or_default();
+                                    HttpDone {
+                                        id,
+                                        status,
+                                        body,
+                                        error: None,
+                                    }
+                                }
+                                Err(e) => HttpDone {
+                                    id,
+                                    status: 0,
+                                    body: String::new(),
+                                    error: Some(e),
+                                },
+                            };
+                            let _ = tx.send(done);
+                        });
+                        Ok(())
+                    })?,
+                )?;
+            }
             // files: only inside the plugin's data folder; writing only with FilesystemWrite
             let (data, can_write) = (info.dir.join("data"), has(info, "FilesystemWrite"));
             c2.set(
@@ -485,6 +498,7 @@ impl Plugins {
                 })?,
             )?;
             lua.globals().set("c2", c2)?;
+            lua.load(PRELUDE_BASE).exec()?;
             lua.load(if has(info, "Network") {
                 PRELUDE_HTTP
             } else {
@@ -495,6 +509,7 @@ impl Plugins {
                 lua.load(PRELUDE_IO).exec()?;
             }
             lua.load(&code)
+                .set_mode(ChunkMode::Text)
                 .set_name(format!("{}/init.lua", info.id))
                 .exec()
         };
@@ -661,6 +676,10 @@ mod tests {
             assert(io.open("../escape.txt", "w") == nil, "no leaving the data folder")
             assert(io.popen == nil)
             assert(not pcall(function() c2.HTTPRequest.create(c2.HTTPMethod.Get, "https://example.com") end), "no Network permission")
+            assert(c2.__http == nil, "no way around the Network permission")
+            assert(dofile == nil and loadfile == nil, "no reading files outside data")
+            assert(load("return 1 + 1")() == 2, "load still runs source text")
+            assert(load(string.dump(function() return 1 end)) == nil, "no bytecode")
             c2.later(function() c2.system_msg("chan", "later ran") end, 0)
             "#,
         )
