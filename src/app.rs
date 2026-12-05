@@ -1647,6 +1647,8 @@ impl LiveApp {
 
     /// A channel's Twitch id arrived: load its 7TV/BTTV/FFZ emotes and badges.
     fn room_found(&mut self, ch: String, id: String) {
+        // global emotes that failed earlier are asked again too
+        self.load_global_emotes();
         if self.rooms.get(&ch) == Some(&id) {
             return;
         }
@@ -1669,12 +1671,32 @@ impl LiveApp {
         let mut redo: Vec<Option<String>> = Vec::new();
         while let Ok(m) = self.emotes_rx.try_recv() {
             match m {
-                EmoteMsg::Global(set) => {
+                EmoteMsg::Global(mut set) => {
+                    // a provider that didn't answer (offline, timeout) keeps what an earlier
+                    // load got, and is asked again on the next channel join; every provider
+                    // has global emotes, so empty means it failed
+                    let old = std::mem::take(&mut self.emotes.global);
+                    for (new, old) in [
+                        (&mut set.ffz, old.ffz),
+                        (&mut set.bttv, old.bttv),
+                        (&mut set.seventv, old.seventv),
+                    ] {
+                        if new.is_empty() {
+                            *new = old;
+                        }
+                    }
+                    self.global_emotes_asked =
+                        !(set.ffz.is_empty() || set.bttv.is_empty() || set.seventv.is_empty());
                     self.emotes.global = set;
                     redo.push(None);
                 }
                 EmoteMsg::Channel(ch, set) => {
                     let n = set.len();
+                    if n == 0 {
+                        // nothing (no emotes, or the providers didn't answer): asked again
+                        // when the channel is joined again
+                        self.rooms.remove(&ch);
+                    }
                     self.emotes.channels.insert(ch.clone(), set);
                     if let Some(tab) = self.chats.iter_mut().find(|t| t.login == ch) {
                         push_line(
