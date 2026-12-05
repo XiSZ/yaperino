@@ -548,8 +548,12 @@ pub fn load_kick_emotes(slug: &str) -> Vec<(String, Vec<Emote>)> {
         .collect()
 }
 
+/// "default" serves animated emotes as GIF, but the address has no ".gif" at its end, and
+/// egui only animates pictures whose address ends that way: animated Twitch emotes showed
+/// only their first frame (empty for some, so they looked missing). Twitch ignores the
+/// "?.gif"; still emotes (PNG) load as before.
 pub fn twitch_emote_url(id: &str) -> String {
-    format!("{TWITCH_EMOTE_CDN}{id}/default/dark/1.0")
+    format!("{TWITCH_EMOTE_CDN}{id}/default/dark/1.0?.gif")
 }
 
 // ------------------------------------------------------------------ messages
@@ -709,6 +713,20 @@ mod tests {
                 .count(),
             2
         );
+    }
+
+    #[test]
+    fn twitch_emotes_can_animate() {
+        let e = Emote {
+            name: "x".into(),
+            url: twitch_emote_url("emotesv2_abc"),
+            provider: Provider::Twitch,
+        };
+        // egui animates only addresses that end in .gif
+        assert!(egui::load::has_extension(&e.url, "gif"));
+        assert!(egui::load::has_extension(&e.large_url(), "gif"));
+        assert!(e.large_url().contains("/3.0"));
+        assert_eq!(e.id(), Some("emotesv2_abc"));
     }
 
     #[test]
