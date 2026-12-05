@@ -5673,6 +5673,7 @@ dependencies = [
  "notify-rust",
  "raw-window-handle",
  "regex",
+ "ron",
  "serde",
  "serde_json",
  "sha1",

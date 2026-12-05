@@ -63,6 +63,32 @@ fn move_old_settings() {
     }
 }
 
+/// eframe rewrites app.ron in place, so a crash or power cut while it saves can leave the
+/// file half written; eframe would then start from defaults and save those over all the
+/// settings. So keep the last copy that reads (app.ron.good) and put it back when app.ron
+/// doesn't read; the broken file is kept beside it.
+fn keep_good_settings(file: &std::path::Path) {
+    let reads = |p: &std::path::Path| {
+        std::fs::read_to_string(p)
+            .is_ok_and(|s| ron::from_str::<std::collections::HashMap<String, String>>(&s).is_ok())
+    };
+    if !file.exists() {
+        return;
+    }
+    let good = file.with_extension("ron.good");
+    if reads(file) {
+        let _ = std::fs::copy(file, &good);
+        return;
+    }
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let _ = std::fs::rename(file, file.with_extension(format!("broken-{stamp}.ron")));
+    if reads(&good) {
+        let _ = std::fs::copy(&good, file);
+    }
+}
+
 /// The window icon (the logo at 64 px).
 pub fn icon() -> egui::IconData {
     egui::IconData {
@@ -188,9 +214,60 @@ fn main() -> eframe::Result<()> {
     if shot.is_none() && data.is_none() {
         move_old_settings();
     }
+    if shot.is_none() {
+        let file = match &data {
+            Some(d) => Some(d.join("app.ron")),
+            None => eframe::storage_dir(APP_ID).map(|d| d.join("app.ron")),
+        };
+        if let Some(file) = file {
+            keep_good_settings(&file);
+        }
+    }
     eframe::run_native(
         APP_ID,
         options,
         Box::new(move |cc| Ok(Box::new(app::LiveApp::new(cc, shot)))),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_half_written_settings_file_gets_the_last_good_copy_back() {
+        let dir = std::env::temp_dir().join(format!("yaperino-settings-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("app.ron");
+        // written the way eframe writes app.ron
+        let kv = std::collections::HashMap::from([(
+            "app".to_string(),
+            "(name: \"a \\\"b\\\" ü\", list: [1, 2])".to_string(),
+        )]);
+        let good = ron::Options::default()
+            .to_string_pretty(&kv, Default::default())
+            .unwrap();
+        let good = good.as_str();
+        std::fs::write(&file, good).unwrap();
+        super::keep_good_settings(&file);
+        assert_eq!(
+            std::fs::read_to_string(dir.join("app.ron.good")).unwrap(),
+            good
+        );
+        // cut off mid-write
+        std::fs::write(&file, "{\n    \"app\": \"(x:").unwrap();
+        super::keep_good_settings(&file);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), good);
+        let broken = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter(|e| {
+                e.as_ref()
+                    .unwrap()
+                    .file_name()
+                    .to_string_lossy()
+                    .contains("broken")
+            })
+            .count();
+        assert_eq!(broken, 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

@@ -820,9 +820,23 @@ impl LiveApp {
             cc.egui_ctx.memory_mut(|m| m.data.clear());
             Settings::default()
         } else {
-            cc.storage
-                .and_then(|s| eframe::get_value(s, eframe::APP_KEY))
-                .unwrap_or_default()
+            let saved = cc.storage.and_then(|s| s.get_string(eframe::APP_KEY));
+            let read = cc
+                .storage
+                .and_then(|s| eframe::get_value::<Settings>(s, eframe::APP_KEY));
+            if let (Some(text), None) = (&saved, &read) {
+                // saved settings this build can't read: keep them, the defaults overwrite
+                // them on exit
+                let stamp = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |d| d.as_secs());
+                let _ = std::fs::write(
+                    crate::paths::app_dir_or_here()
+                        .join(format!("settings.unreadable-{stamp}.ron")),
+                    text,
+                );
+            }
+            read.unwrap_or_default()
         };
         let mut settings = settings;
         // screenshot test only: spellcheck languages (LIVE_STREAMS_SHOT_LANGS=de,tr,fr)

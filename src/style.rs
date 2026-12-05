@@ -804,6 +804,23 @@ pub struct UserRef {
     pub platform: crate::platforms::Platform,
 }
 
+/// A chat line's id for its right-click menu: Twitch's message id, else its time, name
+/// and text, so the id stays with the message when new lines push it up. System lines
+/// (no actions on people) keep their position.
+fn line_key(line: &ChatLine, n: usize) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    match line {
+        ChatLine::Msg { msg_id, .. } if !msg_id.is_empty() => msg_id.hash(&mut h),
+        ChatLine::Msg {
+            time, name, text, ..
+        } => (time, name, text).hash(&mut h),
+        ChatLine::AutoMod(m) => m.msg_id.hash(&mut h),
+        ChatLine::System(_) => n.hash(&mut h),
+    }
+    h.finish()
+}
+
 /// Draws a chat; returns what an emote's right-click menu asked for.
 pub fn chat_lines(
     ui: &mut egui::Ui,
@@ -822,6 +839,8 @@ pub fn chat_lines(
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = if look.separators { 0.0 } else { 2.0 };
             let mut n = 0usize;
+            // menu ids used so far: two equal lines (same time, name and text) must not share one
+            let mut seen = std::collections::HashSet::new();
             for line in lines.iter() {
                 // Moltorino /hide: hidden here, not blocked
                 if let ChatLine::Msg {
@@ -955,9 +974,16 @@ pub fn chat_lines(
                 }
                 // right-click a message: copy it (Chatterino's message menu); dragging over the
                 // text still selects it, and Ctrl+C copies the selection
+                // keyed by the message, not its position: once the chat is full every new
+                // message shifts the positions, and an open menu (Ban!) would jump to the
+                // next person's message
+                let mut key = line_key(line, n);
+                if !seen.insert(key) {
+                    key = key.wrapping_add(n as u64);
+                }
                 let menu = ui.interact(
                     r.response.rect,
-                    ui.make_persistent_id(("chat-line", n)),
+                    ui.make_persistent_id(("chat-line", key)),
                     Sense::click(),
                 );
                 // right-click on an emote: the emote's menu first (Chatterino's emote menu)
