@@ -226,7 +226,7 @@ impl LiveApp {
                     pg.splits.retain(|k| k != key);
                     // its last split gone: the tab closes, unless it's locked (then it stays, empty)
                     if pg.splits.is_empty() && !pg.locked && !layout_locked {
-                        self.pages.remove(p);
+                        self.remove_page(p);
                     }
                 }
             }
@@ -703,8 +703,7 @@ impl LiveApp {
             return;
         }
         if self.pages.get(p).is_some_and(|pg| pg.splits.is_empty()) {
-            self.pages.remove(p);
-            self.active_page = self.active_page.min(self.pages.len().saturating_sub(1));
+            self.remove_page(p);
             self.show_nearest_page();
             self.focus_first_split();
             return;
@@ -723,23 +722,21 @@ impl LiveApp {
 
     fn popup_page(&mut self, p: usize) {
         if p < self.pages.len() && !self.pages[p].locked && !self.settings.tabs_locked {
-            let page = self.pages.remove(p);
+            let page = self.remove_page(p);
             let id = self.next_popup;
             self.next_popup += 1;
             self.popups.push((id, page));
-            self.active_page = self.active_page.min(self.pages.len().saturating_sub(1));
         }
     }
 
     /// Ctrl+N: the split moves into its own window (Chatterino "popup").
     fn popup_split(&mut self, key: &str) {
         let layout_locked = self.settings.tabs_locked;
-        self.pages.retain_mut(|pg| {
+        self.retain_pages(|pg| {
             let had = pg.splits.iter().any(|k| k == key);
             pg.splits.retain(|k| k != key);
             !(had && pg.splits.is_empty() && !pg.locked && !layout_locked)
         });
-        self.active_page = self.active_page.min(self.pages.len().saturating_sub(1));
         let id = self.next_popup;
         self.next_popup += 1;
         self.popups.push((id, TabPage::new(key)));

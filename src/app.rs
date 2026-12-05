@@ -800,6 +800,25 @@ enum SideMsg {
     UnbanDone(String, String, String, Result<(), String>),
 }
 
+/// `Vec::retain_mut` that also moves the index of the item shown (`shown`) down for every
+/// item removed before it; returns the new index (the nearest one if the shown item went).
+fn retain_shown<T>(
+    items: &mut Vec<T>,
+    shown: usize,
+    mut keep: impl FnMut(&mut T) -> bool,
+) -> usize {
+    let (mut i, mut before) = (0, 0);
+    items.retain_mut(|it| {
+        let k = keep(it);
+        if !k && i < shown {
+            before += 1;
+        }
+        i += 1;
+        k
+    });
+    (shown - before).min(items.len().saturating_sub(1))
+}
+
 /// Emote and badge loads finishing in the background.
 enum EmoteMsg {
     Global(emotes::Set),
@@ -2013,6 +2032,22 @@ impl LiveApp {
         tab.lines = lines;
     }
 
+    /// Removes tab `p`; the tab shown stays shown (its index moves down when one before it
+    /// goes).
+    fn remove_page(&mut self, p: usize) -> TabPage {
+        if p < self.active_page {
+            self.active_page -= 1;
+        }
+        let page = self.pages.remove(p);
+        self.active_page = self.active_page.min(self.pages.len().saturating_sub(1));
+        page
+    }
+
+    /// Keeps only the tabs `keep` says yes to; the tab shown stays shown, as in `remove_page`.
+    fn retain_pages(&mut self, keep: impl FnMut(&mut TabPage) -> bool) {
+        self.active_page = retain_shown(&mut self.pages, self.active_page, keep);
+    }
+
     fn close_chat(&mut self, i: usize) {
         if i >= self.chats.len() {
             return;
@@ -2020,7 +2055,7 @@ impl LiveApp {
         let tab = self.chats.remove(i);
         let layout_locked = self.settings.tabs_locked;
         // a tab whose last split goes closes, unless it's locked (then it stays, empty)
-        self.pages.retain_mut(|pg| {
+        self.retain_pages(|pg| {
             let had = pg.splits.contains(&tab.login);
             pg.splits.retain(|k| *k != tab.login);
             !(had && pg.splits.is_empty() && !pg.locked && !layout_locked)
@@ -4195,6 +4230,22 @@ impl eframe::App for LiveApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn closing_a_tab_before_the_shown_one_keeps_it_shown() {
+        // tabs a b c d, d shown; a closes: d is still shown, now at 2
+        let mut v = vec!['a', 'b', 'c', 'd'];
+        assert_eq!(retain_shown(&mut v, 3, |c| *c != 'a'), 2);
+        assert_eq!(v[2], 'd');
+        // the shown one closes: the nearest one is shown
+        let mut v = vec!['a', 'b', 'c'];
+        assert_eq!(retain_shown(&mut v, 2, |c| *c != 'c'), 1);
+        // tabs after it close: no change
+        let mut v = vec!['a', 'b', 'c'];
+        assert_eq!(retain_shown(&mut v, 0, |c| *c == 'a'), 0);
+        let mut v: Vec<char> = vec!['a'];
+        assert_eq!(retain_shown(&mut v, 0, |_| false), 0);
+    }
 
     #[test]
     fn repeated_messages_are_counted() {
