@@ -3258,6 +3258,8 @@ impl LiveApp {
             .with_min_inner_size([360.0, 240.0]);
         // open centred on the main window, so on the monitor Yaperino is on (Windows would
         // put it on the primary one); set only at opening, so it can still be moved
+        // shortcut: lands off-centre when the two monitors use different Windows scaling,
+        // move it once on its first frame by the scale ratio if someone reports that
         if let Some(main) = ctx.input_for(egui::ViewportId::ROOT, |i| i.viewport().outer_rect) {
             builder = builder.with_position((main.center() - size / 2.0).max(main.min));
         }
