@@ -420,13 +420,24 @@ fn session(
         ChatLine::System("Joined TikTok chat (read only)".into()),
     ));
     let mut last_hb = Instant::now();
+    let mut last_heard = Instant::now();
     while !stop.load(Ordering::Relaxed) {
         if last_hb.elapsed() >= Duration::from_secs(HEARTBEAT_SECS) {
             ws.send(Message::Binary(heartbeat(room_num).into()))
                 .map_err(|e| e.to_string())?;
             last_hb = Instant::now();
         }
-        match ws.read() {
+        // a live room sends viewer counts every few seconds; two minutes of silence is a
+        // connection that died without closing (sleep, Wi-Fi change): give up so the caller
+        // reconnects
+        if last_heard.elapsed() > Duration::from_secs(120) {
+            return Err("no answer from the chat server".into());
+        }
+        let read = ws.read();
+        if read.is_ok() {
+            last_heard = Instant::now();
+        }
+        match read {
             Ok(Message::Binary(b)) => {
                 let batch = decode(&b);
                 if let Some(ack) = batch.ack {

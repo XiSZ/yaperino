@@ -318,6 +318,9 @@ fn session(st: &mut State, cmds: &Receiver<Cmd>, emit: &impl Fn(Event)) -> Resul
         joins.add(ch);
     }
     let mut last_ping = Instant::now();
+    // anything from Twitch (a message, its PONG) counts; a connection that went quiet without
+    // closing (sleep, Wi-Fi change) would otherwise hang forever without reconnecting
+    let mut last_heard = Instant::now();
     loop {
         // commands from the window
         loop {
@@ -416,7 +419,15 @@ fn session(st: &mut State, cmds: &Receiver<Cmd>, emit: &impl Fn(Event)) -> Resul
             text(&mut ws, "PING :keepalive".into())?;
             last_ping = Instant::now();
         }
-        match ws.read() {
+        // our PING went out at least 30 s ago and nothing came back
+        if last_heard.elapsed() > Duration::from_secs(240 + 30) {
+            return Err("no answer from Twitch".into());
+        }
+        let read = ws.read();
+        if read.is_ok() {
+            last_heard = Instant::now();
+        }
+        match read {
             Ok(Message::Text(t)) => {
                 for raw in t.lines() {
                     debug_irc("<", raw);

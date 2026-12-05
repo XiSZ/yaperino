@@ -196,8 +196,18 @@ fn centrifugo_session(
     ws.send(Message::Text(connect.to_string().into()))
         .map_err(|e| e.to_string())?;
     let channel = format!("chatrooms.{chatroom_id}.v2");
+    let mut last_heard = Instant::now();
     while !stop.load(Ordering::Relaxed) {
-        match ws.read() {
+        // the server pings every ~25 s; a minute of silence is a connection that died without
+        // closing (sleep, Wi-Fi change): give up so the caller reconnects
+        if last_heard.elapsed() > Duration::from_secs(60) {
+            return Err("no answer from the chat server".into());
+        }
+        let read = ws.read();
+        if read.is_ok() {
+            last_heard = Instant::now();
+        }
+        match read {
             Ok(Message::Text(t)) => {
                 for line in t.split('\n').filter(|l| !l.trim().is_empty()) {
                     let Ok(v) = serde_json::from_str::<Value>(line) else {
@@ -278,12 +288,22 @@ fn pusher_session(
     ws.send(Message::Text(sub.to_string().into()))
         .map_err(|e| e.to_string())?;
     let mut last_ping = Instant::now();
+    let mut last_heard = Instant::now();
     while !stop.load(Ordering::Relaxed) {
         if last_ping.elapsed() > Duration::from_secs(20) {
             let _ = ws.send(Message::Text(r#"{"event":"pusher:ping","data":{}}"#.into()));
             last_ping = Instant::now();
         }
-        match ws.read() {
+        // the server pings every ~25 s; a minute of silence is a connection that died without
+        // closing (sleep, Wi-Fi change): give up so the caller reconnects
+        if last_heard.elapsed() > Duration::from_secs(60) {
+            return Err("no answer from the chat server".into());
+        }
+        let read = ws.read();
+        if read.is_ok() {
+            last_heard = Instant::now();
+        }
+        match read {
             Ok(Message::Text(t)) => {
                 let Ok(v) = serde_json::from_str::<Value>(&t) else {
                     continue;
