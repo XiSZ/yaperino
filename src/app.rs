@@ -2008,17 +2008,26 @@ impl LiveApp {
 
     /// Puts a chat's history in front of what arrived since, with a line between.
     fn take_history(&mut self, group: &str, history: Vec<ChatLine>) {
-        let Some(tab) = self.chats.iter_mut().find(|t| t.login == group) else {
+        let Some(channel) = self
+            .chats
+            .iter()
+            .find(|t| t.login == group)
+            .map(|t| t.twitch.clone().unwrap_or_else(|| t.login.clone()))
+        else {
             return;
         };
-        let channel = tab.twitch.clone().unwrap_or_else(|| tab.login.clone());
+        // ignored users and phrases stay out of the history too, as in live chat
         let mut lines: VecDeque<ChatLine> = history
             .into_iter()
+            .filter_map(|l| self.apply_ignores(l))
             .map(|mut l| {
                 fill_segments(&mut l, &self.emotes, &channel);
                 l
             })
             .collect();
+        let Some(tab) = self.chats.iter_mut().find(|t| t.login == group) else {
+            return;
+        };
         lines.push_back(ChatLine::System(
             "Older messages above (chat history from recent-messages.robotty.de)".into(),
         ));
