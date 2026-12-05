@@ -424,13 +424,12 @@ fn session(st: &mut State, cmds: &Receiver<Cmd>, emit: &impl Fn(Event)) -> Resul
                         text(&mut ws, raw.replacen("PING", "PONG", 1))?;
                         continue;
                     }
-                    if raw.contains(" RECONNECT") && !raw.contains("PRIVMSG") {
+                    let control = server_control(raw);
+                    if control == Some(Control::Reconnect) {
                         return Ok(Exit::Reconnect);
                     }
                     handle(raw, st, emit);
-                    if raw.contains("Login authentication failed")
-                        || raw.contains("Improperly formatted auth")
-                    {
+                    if control == Some(Control::AuthFailed) {
                         emit(Event::AuthFailed);
                         return Err("Twitch refused the sign-in".into());
                     }
@@ -517,6 +516,28 @@ fn parse(raw: &str) -> Option<Parsed<'_>> {
         cmd,
         params,
     })
+}
+
+/// What Twitch's server itself tells the connection to do.
+#[derive(Debug, PartialEq)]
+enum Control {
+    Reconnect,
+    AuthFailed,
+}
+
+/// Only Twitch's own commands count: chat text that merely contains "RECONNECT" or
+/// "Login authentication failed" must not drop the connection (anyone could type it).
+fn server_control(raw: &str) -> Option<Control> {
+    let p = parse(raw)?;
+    match p.cmd {
+        "RECONNECT" => Some(Control::Reconnect),
+        "NOTICE" if p.params.starts_with("* ") => {
+            let t = trailing(p.params);
+            (t.contains("Login authentication failed") || t.contains("Improperly formatted auth"))
+                .then_some(Control::AuthFailed)
+        }
+        _ => None,
+    }
 }
 
 fn channel_of(params: &str) -> Option<String> {
@@ -699,15 +720,31 @@ fn parse_badges(v: &str) -> Vec<(String, String)> {
         .collect()
 }
 
+/// IRCv3 tag values, in one pass: an escaped backslash before "s" stays a backslash.
 fn unescape(v: &str) -> String {
-    v.replace("\\s", " ")
-        .replace("\\:", ";")
-        .replace("\\\\", "\\")
+    let mut out = String::with_capacity(v.len());
+    let mut chars = v.chars();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        match chars.next() {
+            Some('s') => out.push(' '),
+            Some(':') => out.push(';'),
+            Some('r') => out.push('\r'),
+            Some('n') => out.push('\n'),
+            Some(other) => out.push(other),
+            None => {}
+        }
+    }
+    out
 }
 
 fn parse_color(hex: &str) -> Option<[u8; 3]> {
     let h = hex.strip_prefix('#')?;
-    if h.len() != 6 {
+    // sliced by bytes below: plain hex digits only (a "#a€bc" from a server would panic)
+    if h.len() != 6 || !h.bytes().all(|b| b.is_ascii_hexdigit()) {
         return None;
     }
     let p = |i: usize| u8::from_str_radix(&h[i..i + 2], 16).ok();
@@ -790,6 +827,36 @@ fn windows_offset() -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_twitchs_own_commands_drop_the_connection() {
+        assert_eq!(
+            server_control(":tmi.twitch.tv RECONNECT"),
+            Some(Control::Reconnect)
+        );
+        assert_eq!(
+            server_control(":tmi.twitch.tv NOTICE * :Login authentication failed"),
+            Some(Control::AuthFailed)
+        );
+        // the same words typed in chat, or in a resub message, change nothing
+        assert_eq!(
+            server_control("@id=1 :a!a@a.tmi.twitch.tv PRIVMSG #c :Login authentication failed"),
+            None
+        );
+        assert_eq!(
+            server_control("@msg-id=resub :tmi.twitch.tv USERNOTICE #c :hi RECONNECT"),
+            None
+        );
+    }
+
+    #[test]
+    fn tag_values_unescape_in_one_pass() {
+        assert_eq!(unescape(r"C:\\steam"), r"C:\steam");
+        assert_eq!(unescape(r"a\sb\:c"), "a b;c");
+        assert_eq!(unescape(r"x\ny"), "x\ny");
+        assert_eq!(parse_color("#a€bc"), None);
+        assert_eq!(parse_color("#ff0010"), Some([255, 0, 16]));
+    }
 
     #[test]
     fn reply_tags_cut_the_mention_and_move_the_emotes() {

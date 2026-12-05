@@ -1790,10 +1790,7 @@ impl LiveApp {
         }
         let focused_input = shot_complete || ui.ctx().memory(|m| m.has_focus(input_id));
         let text_now = self.chats[idx].input.clone();
-        let word_start = text_now
-            .rfind(char::is_whitespace)
-            .map(|i| i + 1)
-            .unwrap_or(0);
+        let word_start = last_word_start(&text_now);
         let word = text_now[word_start..].to_string();
         let dismissed = self.chats[idx].ac_dismissed.as_deref() == Some(word.as_str());
         let popup_items: Vec<Completion> =
@@ -2391,7 +2388,7 @@ impl LiveApp {
         // so the next picks can be seen before they are sent
         let cycle = self.chats[idx].tab_cycle.clone().filter(|(m, _, last)| {
             let input = &self.chats[idx].input;
-            let cur = &input[input.rfind(char::is_whitespace).map_or(0, |i| i + 1)..];
+            let cur = &input[last_word_start(input)..];
             m.len() > 1 && m.iter().any(|(_, img)| img.is_some()) && last == cur
         });
         if let (true, true, Some((matches, pos, _))) = (
@@ -2409,7 +2406,7 @@ impl LiveApp {
             ) {
                 let pick = matches[i].0.clone();
                 let input = self.chats[idx].input.clone();
-                let start = input.rfind(char::is_whitespace).map_or(0, |i| i + 1);
+                let start = last_word_start(&input);
                 self.chats[idx].input = format!("{}{pick}", &input[..start]);
                 self.chats[idx].tab_cycle = Some((matches, i, pick));
                 set_cursor_end(ui.ctx(), input_id, &self.chats[idx].input);
@@ -3336,6 +3333,15 @@ fn live_window_spot(
     );
     let at_px = (main_px.center() - own_size * own_ppp / 2.0).max(main_px.min);
     Some((at_px.to_vec2() / own_ppp).to_pos2())
+}
+
+/// Where the word being typed starts: after the last space of any kind. A wide (U+3000)
+/// or non-breaking (U+00A0) space is more than one byte, so "+ 1" would cut into it.
+fn last_word_start(text: &str) -> usize {
+    text.char_indices()
+        .rev()
+        .find(|(_, c)| c.is_whitespace())
+        .map_or(0, |(i, c)| i + c.len_utf8())
 }
 
 /// One completion suggestion.
@@ -4287,7 +4293,8 @@ fn move_item<T>(v: &mut Vec<T>, from: usize, to: usize, shown: usize) -> usize {
 #[cfg(test)]
 mod tab_move_tests {
     use super::{
-        carousel_window, drop_before, live_window_spot, local_command, move_item, LocalCmd,
+        carousel_window, drop_before, last_word_start, live_window_spot, local_command, move_item,
+        LocalCmd,
     };
 
     #[test]
@@ -4368,6 +4375,16 @@ mod tab_move_tests {
         // dropping on its own place changes nothing
         assert_eq!(move_item(&mut v, 1, 2, 0), 0);
         assert_eq!(v, ['a', 'd', 'b', 'c']);
+    }
+
+    #[test]
+    fn the_typed_word_starts_after_any_kind_of_space() {
+        assert_eq!(last_word_start("hi :ka"), 3);
+        assert_eq!(last_word_start(":ka"), 0);
+        let t = "こんにちは\u{3000}世界";
+        assert_eq!(&t[last_word_start(t)..], "世界");
+        let t = "foo\u{a0}bar";
+        assert_eq!(&t[last_word_start(t)..], "bar");
     }
 
     #[test]
