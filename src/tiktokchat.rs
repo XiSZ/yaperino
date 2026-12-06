@@ -309,30 +309,6 @@ pub fn socket_url(room: &str) -> String {
     format!("{WS_URL}?{}", query.join("&"))
 }
 
-/// The live room id of a TikTok user, or None when not live.
-pub fn room_id(user: &str) -> Result<Option<String>, String> {
-    let url = format!(
-        "{}{}",
-        crate::platforms::TIKTOK_ROOM,
-        user.trim_start_matches('@')
-    );
-    let (status, body) = crate::platforms::curl_full("GET", &url, &[], None, false)
-        .map(|r| r.map(|(s, _, b)| (s, b)))
-        .unwrap_or_else(|| Err("curl.exe not found".into()))?;
-    if status != 200 {
-        return Err(format!("TikTok answered {status}"));
-    }
-    let v: serde_json::Value = serde_json::from_str(&body).map_err(|e| e.to_string())?;
-    let user = v.pointer("/data/user").cloned().unwrap_or_default();
-    let live = user.get("status").and_then(|s| s.as_i64()) == Some(2);
-    let id = user
-        .get("roomId")
-        .and_then(|r| r.as_str())
-        .unwrap_or("")
-        .to_string();
-    Ok((live && !id.is_empty() && id != "0").then_some(id))
-}
-
 pub struct Reader {
     stop: Arc<AtomicBool>,
 }
@@ -355,7 +331,7 @@ pub fn start(group: String, user: String, tx: Sender<Event>, ctx: egui::Context)
         // something changes (not live -> live, or a different problem)
         let mut last: Option<String> = None;
         while !stop2.load(Ordering::Relaxed) {
-            let r = match room_id(&user) {
+            let r = match crate::platforms::tiktok_room_id(&user) {
                 Ok(Some(room)) => {
                     last = None;
                     session(&group, &room, &stop2, &emit)

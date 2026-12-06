@@ -611,13 +611,114 @@ fn html_unescape(s: &str) -> String {
 
 // ------------------------------------------------------------------ TikTok
 
+/// Shared TikTok answers (see `tiktok_room`).
+struct TikTokShared {
+    answers: std::collections::HashMap<String, (std::time::Instant, Result<Value, String>)>,
+    /// No request before this: the spacing between requests, or the wait after a refusal.
+    next: std::time::Instant,
+    pause: Duration,
+}
+
+/// How long an answer is shared, the gap between requests, and the longest wait.
+const TIKTOK_KEEP: Duration = Duration::from_secs(120);
+const TIKTOK_GAP: Duration = Duration::from_millis(1500);
+const TIKTOK_MAX_PAUSE: Duration = Duration::from_secs(600);
+
+/// TikTok's room answer for a user, shared by the live list and every TikTok chat. TikTok
+/// stops answering (empty replies) when asked about many users at once, so an answer is
+/// kept for 2 minutes, requests go out one at a time at least 1.5 s apart, and after a
+/// refusal nobody asks for a while (1 minute, doubling up to 10). Not `patient` (the live
+/// list, which waits for every platform): an older answer (up to 10 minutes) rather than
+/// waiting in line; the TikTok chats, which can wait, keep the answers fresh.
+fn tiktok_room(user: &str, patient: bool) -> Result<Value, String> {
+    use std::sync::{Mutex, OnceLock};
+    use std::time::Instant;
+    static SHARED: OnceLock<Mutex<TikTokShared>> = OnceLock::new();
+    // one request at a time
+    static TURN: Mutex<()> = Mutex::new(());
+    let shared = SHARED.get_or_init(|| {
+        Mutex::new(TikTokShared {
+            answers: Default::default(),
+            next: Instant::now(),
+            pause: Duration::ZERO,
+        })
+    });
+    let lock = || shared.lock().unwrap_or_else(|e| e.into_inner());
+    let user = user.trim().trim_start_matches('@').to_lowercase();
+    let older = || {
+        lock()
+            .answers
+            .get(&user)
+            .filter(|(at, _)| at.elapsed() < Duration::from_secs(600))
+            .map(|(_, r)| r.clone())
+    };
+    let _turn = match TURN.try_lock() {
+        Ok(t) => t,
+        Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
+        Err(std::sync::TryLockError::WouldBlock) => {
+            if let (false, Some(r)) = (patient, older()) {
+                return r;
+            }
+            TURN.lock().unwrap_or_else(|e| e.into_inner())
+        }
+    };
+    let wait = {
+        let s = lock();
+        if let Some((at, r)) = s.answers.get(&user) {
+            if at.elapsed() < TIKTOK_KEEP {
+                return r.clone();
+            }
+        }
+        let wait = s.next.saturating_duration_since(Instant::now());
+        if !patient && wait > Duration::ZERO {
+            if let Some((_, r)) = s.answers.get(&user) {
+                return r.clone();
+            }
+        }
+        if wait > TIKTOK_GAP {
+            // waiting after a refusal: don't hold up the caller (the live check) for minutes
+            return Err("TikTok is refusing requests right now; trying again later".into());
+        }
+        wait
+    };
+    std::thread::sleep(wait);
+    let r = get_text(&format!("{TIKTOK_ROOM}{user}"), None).and_then(|(status, body)| {
+        if status != 200 {
+            return Err(format!("TikTok answered {status}"));
+        }
+        if body.trim().is_empty() {
+            return Err("TikTok didn't answer (too many requests); trying again later".into());
+        }
+        serde_json::from_str::<Value>(&body).map_err(|e| e.to_string())
+    });
+    let mut s = lock();
+    if r.is_ok() {
+        s.pause = Duration::ZERO;
+        s.next = Instant::now() + TIKTOK_GAP;
+    } else {
+        s.pause = (s.pause * 2).clamp(Duration::from_secs(60), TIKTOK_MAX_PAUSE);
+        s.next = Instant::now() + s.pause;
+    }
+    s.answers.insert(user, (Instant::now(), r.clone()));
+    r
+}
+
+/// The live room id of a TikTok user, or None when not live (for its chat).
+pub fn tiktok_room_id(user: &str) -> Result<Option<String>, String> {
+    let v = tiktok_room(user, true)?;
+    let user = v.pointer("/data/user").cloned().unwrap_or_default();
+    let live = user.get("status").and_then(Value::as_i64) == Some(2);
+    let id = user
+        .get("roomId")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    Ok((live && !id.is_empty() && id != "0").then_some(id))
+}
+
 pub fn tiktok_live(user: &str) -> Result<Option<Stream>, String> {
     let user = user.trim().trim_start_matches('@');
-    let (status, body) = get_text(&format!("{TIKTOK_ROOM}{user}"), None)?;
-    if status != 200 {
-        return Err(format!("TikTok answered {status}"));
-    }
-    let v: Value = serde_json::from_str(&body).map_err(|e| e.to_string())?;
+    let v = tiktok_room(user, false)?;
     let data = v.get("data").ok_or("TikTok: no such user")?;
     let u = data.get("user").cloned().unwrap_or(Value::Null);
     // status 2 = live (4 = ended)
