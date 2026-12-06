@@ -841,6 +841,38 @@ pub fn chat_lines(
             let mut n = 0usize;
             // menu ids used so far: two equal lines (same time, name and text) must not share one
             let mut seen = std::collections::HashSet::new();
+            // each line's height as last drawn, for lines out of sight (see below); a change
+            // of width or of what changes a line's size starts over
+            let width = ui.available_width();
+            let salt = {
+                use std::hash::{Hash, Hasher};
+                let mut h = std::collections::hash_map::DefaultHasher::new();
+                (
+                    width.round() as i32,
+                    look.font_size.to_bits(),
+                    look.emote_scale.to_bits(),
+                    (
+                        look.timestamps,
+                        look.emote_images,
+                        look.badges,
+                        look.separators,
+                    ),
+                    (look.moderation && look.mod_buttons, look.platform_badges),
+                    look.bold_names,
+                )
+                    .hash(&mut h);
+                h.finish()
+            };
+            let heights = ui.data_mut(|d| {
+                d.get_temp_mut_or_default::<std::sync::Arc<std::sync::Mutex<std::collections::HashMap<u64, f32>>>>(
+                    ui.make_persistent_id("line-heights"),
+                )
+                .clone()
+            });
+            let mut heights = heights.lock().unwrap_or_else(|e| e.into_inner());
+            if heights.len() > 4 * lines.len() + 1000 {
+                heights.clear();
+            }
             for line in lines.iter() {
                 // Moltorino /hide: hidden here, not blocked
                 if let ChatLine::Msg {
@@ -895,6 +927,22 @@ pub fn chat_lines(
                     }
                 }
                 n += 1;
+                let mut key = line_key(line, n);
+                if !seen.insert(key) {
+                    key = key.wrapping_add(n as u64);
+                }
+                // a line out of sight only takes up its height from when it was last drawn:
+                // laying out thousands of lines every frame made long chats slow. Lines in
+                // sight are always drawn, so a height that changed (an emote loaded) is
+                // corrected as soon as the line is seen.
+                let size_key = key ^ salt;
+                if let Some(&h) = heights.get(&size_key) {
+                    let spot = egui::Rect::from_min_size(ui.cursor().min, egui::vec2(width, h));
+                    if !ui.is_rect_visible(spot) {
+                        ui.allocate_space(egui::vec2(width, h));
+                        continue;
+                    }
+                }
                 let mentioned = match (line, &look.mention) {
                     (
                         ChatLine::Msg {
@@ -964,6 +1012,7 @@ pub fn chat_lines(
                         &mut reply_hits,
                     );
                 });
+                heights.insert(size_key, r.response.rect.height());
                 if look.separators {
                     let y = r.response.rect.bottom();
                     ui.painter().hline(
@@ -977,10 +1026,6 @@ pub fn chat_lines(
                 // keyed by the message, not its position: once the chat is full every new
                 // message shifts the positions, and an open menu (Ban!) would jump to the
                 // next person's message
-                let mut key = line_key(line, n);
-                if !seen.insert(key) {
-                    key = key.wrapping_add(n as u64);
-                }
                 let menu = ui.interact(
                     r.response.rect,
                     ui.make_persistent_id(("chat-line", key)),
