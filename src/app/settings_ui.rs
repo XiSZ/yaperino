@@ -408,15 +408,21 @@ impl LiveApp {
                     done = self.settings_body(ui);
                 });
         } else {
-            let builder = egui::ViewportBuilder::default()
-                .with_title("Yaperino Settings")
-                .with_icon(crate::icon())
-                .with_inner_size([915.0, 600.0])
-                .with_min_inner_size([640.0, 420.0]);
+            // opens centred on the main window, on whatever monitor that is
+            let (builder, main) = super::chat_main::open_on_main(
+                ctx,
+                egui::ViewportBuilder::default()
+                    .with_title("Yaperino Settings")
+                    .with_icon(crate::icon())
+                    .with_inner_size([915.0, 600.0])
+                    .with_min_inner_size([640.0, 420.0]),
+                Vec2::new(915.0, 600.0),
+            );
             ctx.show_viewport_immediate(
                 egui::ViewportId::from_hash_of("settings"),
                 builder,
                 |ui, _| {
+                    super::chat_main::keep_on_main(ui.ctx(), main);
                     if ui.ctx().input(|i| i.viewport().close_requested()) {
                         // closing the window keeps what was changed (as Ok)
                         done = Some(true);

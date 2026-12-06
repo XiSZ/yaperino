@@ -201,6 +201,8 @@ impl LiveApp {
         let mut window = egui::Window::new("usercard")
             .id(egui::Id::unique("usercard"))
             .title_bar(false)
+            .pivot(egui::Align2::CENTER_CENTER)
+            .default_pos(ctx.content_rect().center())
             .resizable(false)
             .collapsible(false)
             .frame(
@@ -660,6 +662,8 @@ impl LiveApp {
         egui::Window::new(format!("{}'s messages in {channel}", w.name))
             .id(egui::Id::unique("usercard-messages"))
             .open(&mut open)
+            .pivot(egui::Align2::CENTER_CENTER)
+            .default_pos(ctx.content_rect().center())
             .default_size([460.0, 420.0])
             .resizable(true)
             .collapsible(false)

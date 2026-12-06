@@ -289,6 +289,8 @@ impl LiveApp {
         egui::Window::new(format!("Unban requests: {}", w.channel))
             .id(egui::Id::unique("unban-requests"))
             .open(&mut open)
+            .pivot(egui::Align2::CENTER_CENTER)
+            .default_pos(ctx.content_rect().center())
             .default_size([460.0, 440.0])
             .collapsible(false)
             .show(ctx, |ui| {
@@ -414,6 +416,8 @@ impl LiveApp {
         egui::Window::new(format!("Mod log: {}", w.channel))
             .id(egui::Id::unique("mod-log"))
             .open(&mut open)
+            .pivot(egui::Align2::CENTER_CENTER)
+            .default_pos(ctx.content_rect().center())
             .default_size([520.0, 460.0])
             .collapsible(false)
             .show(ctx, |ui| {

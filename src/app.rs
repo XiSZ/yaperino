@@ -708,8 +708,6 @@ pub struct LiveApp {
     live_open: bool,
     /// It has had the focus since it opened (losing it then closes the window).
     live_focused: bool,
-    /// Frames since the Live Streams window opened (it's moved into place during the first few).
-    live_frames: u32,
     /// The next opened channel becomes a split in the current tab (Ctrl+T).
     open_split_next: bool,
     /// Name matching: Twitch channels (follows, list, joined) still to look up on Kick,
@@ -949,7 +947,6 @@ impl LiveApp {
             change_channel: None,
             live_open: false,
             live_focused: false,
-            live_frames: 0,
             open_split_next: false,
             match_queue: VecDeque::new(),
             match_queued: HashSet::new(),
@@ -3287,6 +3284,8 @@ impl LiveApp {
             .id(egui::Id::unique("stream-info"))
             .open(&mut open)
             .collapsible(false)
+            .pivot(egui::Align2::CENTER_CENTER)
+            .default_pos(ctx.content_rect().center())
             .default_width(420.0)
             .show(ctx, |ui| {
                 let Some(s) = &s else {
@@ -4233,6 +4232,17 @@ impl eframe::App for LiveApp {
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        // eframe has just saved the window's place, also when it's minimized (see
+        // `crate::parked`): keep the last normal place, and save that one instead
+        if let Some(w) = storage.get_string("window") {
+            if crate::parked(&w) {
+                if let Some(n) = storage.get_string("window_normal") {
+                    storage.set_string("window", n);
+                }
+            } else {
+                storage.set_string("window_normal", w);
+            }
+        }
         if !self.demo {
             self.settings.open_tabs = self
                 .chats

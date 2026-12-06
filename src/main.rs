@@ -77,6 +77,17 @@ fn keep_good_settings(file: &std::path::Path) {
     }
     let good = file.with_extension("ron.good");
     if reads(file) {
+        // a window saved while minimized: put back its last normal place
+        if let Ok(text) = std::fs::read_to_string(file) {
+            if let Ok(mut kv) = ron::from_str::<std::collections::HashMap<String, String>>(&text) {
+                if unpark_window(&mut kv) {
+                    if let Ok(t) = ron::Options::default().to_string_pretty(&kv, Default::default())
+                    {
+                        let _ = std::fs::write(file, t);
+                    }
+                }
+            }
+        }
         let _ = std::fs::copy(file, &good);
         return;
     }
@@ -87,6 +98,27 @@ fn keep_good_settings(file: &std::path::Path) {
     if reads(&good) {
         let _ = std::fs::copy(&good, file);
     }
+}
+
+/// Windows parks a minimized window at -32000, -32000 (160 x 28 big). eframe saves that
+/// place when the app is closed while minimized (from the tray, say), and the window then
+/// comes back tiny in the top-left corner. `LiveApp::save` keeps the last normal place
+/// under "window_normal" and saves that instead.
+pub fn parked(window: &str) -> bool {
+    window.contains("x:-32000.0")
+}
+
+/// Settings saved by a version without that: the parked place is put back to the last
+/// normal one, or dropped (the window then opens at its default size). True if changed.
+fn unpark_window(kv: &mut std::collections::HashMap<String, String>) -> bool {
+    if !kv.get("window").is_some_and(|w| parked(w)) {
+        return false;
+    }
+    match kv.get("window_normal").filter(|w| !parked(w)).cloned() {
+        Some(n) => kv.insert("window".into(), n),
+        None => kv.remove("window"),
+    };
+    true
 }
 
 /// The window icon (the logo at 64 px).
@@ -269,5 +301,24 @@ mod tests {
             .count();
         assert_eq!(broken, 1);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_window_closed_while_minimized_comes_back_where_it_was() {
+        let parked = "(normal_geometry:(outer_position_pixels:Some((x:-32000.0,y:-32000.0)),scale_factor:1.0,inner_size_points:(x:160.0,y:28.0)),fullscreen:false,maximized:false)";
+        let normal = "(normal_geometry:(outer_position_pixels:Some((x:2600.0,y:40.0)),scale_factor:1.0,inner_size_points:(x:1500.0,y:900.0)),fullscreen:false,maximized:false)";
+        let mut kv = std::collections::HashMap::from([
+            ("window".to_string(), parked.to_string()),
+            ("window_normal".to_string(), normal.to_string()),
+        ]);
+        assert!(super::unpark_window(&mut kv));
+        assert_eq!(kv["window"], normal);
+        // nothing to go back to: dropped
+        let mut kv = std::collections::HashMap::from([("window".to_string(), parked.to_string())]);
+        assert!(super::unpark_window(&mut kv));
+        assert!(!kv.contains_key("window"));
+        // a normal place stays
+        let mut kv = std::collections::HashMap::from([("window".to_string(), normal.to_string())]);
+        assert!(!super::unpark_window(&mut kv));
     }
 }
