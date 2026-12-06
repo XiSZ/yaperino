@@ -247,7 +247,8 @@ c2.HTTPRequest = { create = function() error("this plugin didn't ask for the Net
 const PRELUDE_BASE: &str = r#"
 do
   local load = load
-  _G.load = function(chunk, name, _, env) return load(chunk, name, "t", env) end
+  -- `...` passes env only when given: an explicit nil would leave the chunk without globals
+  _G.load = function(chunk, name, _, ...) return load(chunk, name, "t", ...) end
   dofile = nil; loadfile = nil
 end
 "#;
@@ -679,6 +680,8 @@ mod tests {
             assert(c2.__http == nil, "no way around the Network permission")
             assert(dofile == nil and loadfile == nil, "no reading files outside data")
             assert(load("return 1 + 1")() == 2, "load still runs source text")
+            assert(load("return type")() == type, "loaded code sees the globals")
+            assert(load("return x", "c", "t", { x = 5 })() == 5, "an env still works")
             assert(load(string.dump(function() return 1 end)) == nil, "no bytecode")
             c2.later(function() c2.system_msg("chan", "later ran") end, 0)
             "#,

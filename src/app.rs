@@ -1651,7 +1651,11 @@ impl LiveApp {
     fn room_found(&mut self, ch: String, id: String) {
         // global emotes that failed earlier are asked again too
         self.load_global_emotes();
-        if self.rooms.get(&ch) == Some(&id) {
+        // known already: loading, or loaded with something. An empty set (no emotes, or the
+        // providers didn't answer) is asked again when the channel is joined again.
+        if self.rooms.get(&ch) == Some(&id)
+            && self.emotes.channels.get(&ch).is_none_or(|s| s.len() > 0)
+        {
             return;
         }
         self.rooms.insert(ch.clone(), id.clone());
@@ -1694,13 +1698,12 @@ impl LiveApp {
                 }
                 EmoteMsg::Channel(ch, set) => {
                     let n = set.len();
-                    if n == 0 {
-                        // nothing (no emotes, or the providers didn't answer): asked again
-                        // when the channel is joined again
-                        self.rooms.remove(&ch);
-                    }
+                    // a channel without any is asked again on each join: said once
+                    let again_none =
+                        n == 0 && self.emotes.channels.get(&ch).is_some_and(|s| s.len() == 0);
                     self.emotes.channels.insert(ch.clone(), set);
-                    if let Some(tab) = self.chats.iter_mut().find(|t| t.login == ch) {
+                    if let Some(tab) = self.chats.iter_mut().find(|t| t.login == ch && !again_none)
+                    {
                         push_line(
                             tab,
                             ChatLine::System(format!("Loaded {n} channel emotes (7TV, BTTV, FFZ)")),

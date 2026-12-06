@@ -121,22 +121,23 @@ fn is_public(url: &str) -> bool {
     let Ok(addrs) = (host.trim_matches(['[', ']']), port).to_socket_addrs() else {
         return false;
     };
+    let public_v4 = |v: std::net::Ipv4Addr| {
+        let o = v.octets();
+        !(v.is_loopback()
+            || v.is_private()
+            || v.is_link_local()
+            || v.is_unspecified()
+            || v.is_broadcast()
+            || v.is_documentation()
+            || o[0] == 0
+            || (o[0] == 100 && o[1] & 0xc0 == 64))
+    };
     let public = |ip: IpAddr| match ip {
-        IpAddr::V4(v) => {
-            let o = v.octets();
-            !(v.is_loopback()
-                || v.is_private()
-                || v.is_link_local()
-                || v.is_unspecified()
-                || v.is_broadcast()
-                || v.is_documentation()
-                || o[0] == 0
-                || (o[0] == 100 && o[1] & 0xc0 == 64))
-        }
+        IpAddr::V4(v) => public_v4(v),
         IpAddr::V6(v) => {
             let s0 = v.segments()[0];
             match v.to_ipv4_mapped() {
-                Some(v4) => !(v4.is_loopback() || v4.is_private() || v4.is_link_local()),
+                Some(v4) => public_v4(v4),
                 None => {
                     !(v.is_loopback()
                         || v.is_unspecified()
@@ -218,7 +219,9 @@ fn fetch(url: &str) -> Option<Preview> {
         .read_to_string()
         .ok()?;
     let mut p = from_html(&html, url);
-    // the page's picture is loaded too: the same rule
+    // the page's picture is loaded too: the same rule.
+    // shortcut: egui's image loader then follows the picture's redirects without this
+    // check (a GET for a picture, nothing read back); load it through fetch if that matters.
     p.image = p.image.filter(|i| is_public(i));
     (!p.title.is_empty() || p.image.is_some()).then_some(p)
 }
@@ -377,6 +380,7 @@ mod tests {
             "http://[fe80::1]/",
             "http://[fd00::1]/",
             "http://[::ffff:192.168.0.1]/",
+            "http://[::ffff:100.64.0.1]/",
         ] {
             assert!(!is_public(url), "{url}");
         }

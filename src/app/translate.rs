@@ -337,6 +337,15 @@ impl LiveApp {
             self.show_translation(&req, &t);
             return;
         }
+        // waiting after an error: what arrives meanwhile isn't kept for later
+        if !manual
+            && self
+                .translator
+                .paused_until
+                .is_some_and(|u| Instant::now() < u)
+        {
+            return;
+        }
         let q = &mut self.translator.queue;
         if q.iter().any(|r| r.group == req.group && r.key == req.key) {
             return;

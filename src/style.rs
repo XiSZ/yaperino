@@ -804,10 +804,10 @@ pub struct UserRef {
     pub platform: crate::platforms::Platform,
 }
 
-/// A chat line's id for its right-click menu: Twitch's message id, else its time, name
-/// and text, so the id stays with the message when new lines push it up. System lines
-/// (no actions on people) keep their position.
-fn line_key(line: &ChatLine, n: usize) -> u64 {
+/// A chat line's id for its right-click menu and remembered height: Twitch's message id,
+/// else its time, name and text (system lines: their text), so the id stays with the
+/// message when new lines push it up. Equal lines are told apart by the caller.
+fn line_key(line: &ChatLine) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     match line {
@@ -816,7 +816,7 @@ fn line_key(line: &ChatLine, n: usize) -> u64 {
             time, name, text, ..
         } => (time, name, text).hash(&mut h),
         ChatLine::AutoMod(m) => m.msg_id.hash(&mut h),
-        ChatLine::System(_) => n.hash(&mut h),
+        ChatLine::System(t) => t.hash(&mut h),
     }
     h.finish()
 }
@@ -927,7 +927,7 @@ pub fn chat_lines(
                     }
                 }
                 n += 1;
-                let mut key = line_key(line, n);
+                let mut key = line_key(line);
                 if !seen.insert(key) {
                     key = key.wrapping_add(n as u64);
                 }
