@@ -574,7 +574,9 @@ pub fn youtube_live(channel: &str) -> Result<Option<(Stream, String)>, String> {
     let title = between(&page, "<meta name=\"title\" content=\"", "\"")
         .map(html_unescape)
         .unwrap_or_default();
+    // the player's videoDetails `author` when the microformat (ownerChannelName) is left out
     let name = between(&page, "\"ownerChannelName\":\"", "\"")
+        .or_else(|| between(&page, "\"author\":\"", "\""))
         .map(json_unescape)
         .unwrap_or_else(|| channel.to_string());
     let viewers = between(&page, "\"originalViewCount\":\"", "\"")

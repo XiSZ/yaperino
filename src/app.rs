@@ -3155,7 +3155,14 @@ impl LiveApp {
         } else {
             None
         }
-        .or_else(|| (self.checking && !self.streams.is_empty()).then(|| "Updating...".to_string()))
+        // a round takes about as long as the gap between rounds, so it's checking most of
+        // the time: keep the time of the last finished check in view
+        .or_else(|| {
+            (self.checking && !self.streams.is_empty()).then(|| match self.updated_at {
+                0 => "Updating...".to_string(),
+                t => format!("Updated {} · updating...", crate::chat::clock_at(t)),
+            })
+        })
         .or_else(|| {
             (!self.streams.is_empty())
                 .then(|| self.error.clone())
