@@ -1030,6 +1030,9 @@ pub fn recheck_after(p: Platform) -> Duration {
 /// Checks at once (several channels in parallel, like a browser loading a page).
 pub const CHECK_THREADS: usize = 6;
 
+/// YouTube / TikTok channels without an open tab checked per round (see `LinkChecker`).
+const SLOW_PER_ROUND: usize = 60;
+
 /// Live checks for every known channel on Kick, YouTube and TikTok, keeping the last
 /// answer of channels not due this round, so they don't look offline in between.
 #[derive(Default)]
@@ -1066,6 +1069,7 @@ impl LinkChecker {
         let now = std::time::Instant::now();
         let mut due: Vec<(Platform, String)> = Vec::new();
         let mut seen = std::collections::HashSet::new();
+        let mut slow = 0;
         for (key, group) in &owners {
             if !seen.insert(key.clone()) {
                 continue;
@@ -1074,7 +1078,17 @@ impl LinkChecker {
                 .cache
                 .get(key)
                 .is_some_and(|(at, _)| now.duration_since(*at) < recheck_after(key.0));
-            if open.contains(group) || !fresh {
+            if open.contains(group) {
+                due.push(key.clone());
+            } else if !fresh {
+                // a YouTube page or a spaced-out TikTok answer each take a while: a few per
+                // round, the rest in the next rounds, so one round never takes minutes
+                if key.0 != Platform::Kick {
+                    if slow >= SLOW_PER_ROUND {
+                        continue;
+                    }
+                    slow += 1;
+                }
                 due.push(key.clone());
             }
         }

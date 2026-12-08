@@ -412,8 +412,17 @@ fn add_follows(
         }
         None => *youtube = None,
     }
-    for slug in kick.iter() {
-        links.push((
+    // channels already linked to a Twitch channel stay there; the others go first, so
+    // they are checked first (they're known to be live) in a round that has to be split up
+    use crate::platforms::Platform;
+    let known = |p: Platform, n: &str| {
+        links
+            .iter()
+            .any(|(_, l)| l.get(p).trim().eq_ignore_ascii_case(n))
+    };
+    let mut first: Vec<(String, crate::platforms::Links)> = Vec::new();
+    for slug in kick.iter().filter(|s| !known(Platform::Kick, s)) {
+        first.push((
             format!("kick:{slug}"),
             crate::platforms::Links {
                 kick: slug.clone(),
@@ -421,8 +430,9 @@ fn add_follows(
             },
         ));
     }
-    for id in youtube.iter().flat_map(|(_, l)| l) {
-        links.push((
+    let ids = youtube.iter().flat_map(|(_, l)| l);
+    for id in ids.filter(|id| !known(Platform::YouTube, id)) {
+        first.push((
             format!("youtube:{id}"),
             crate::platforms::Links {
                 youtube: id.clone(),
@@ -430,6 +440,7 @@ fn add_follows(
             },
         ));
     }
+    links.splice(0..0, first);
 }
 
 /// A background worker so the window never freezes while asking.

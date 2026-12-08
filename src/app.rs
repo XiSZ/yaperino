@@ -608,6 +608,8 @@ pub struct LiveApp {
     checking: bool,
     last_check: Option<Instant>,
     first_done: bool,
+    /// Unix time the last full live check finished (0 = none yet), shown as "Updated HH:MM".
+    updated_at: i64,
     /// The last result was the early, Twitch-only one of the first check.
     startup_partial: bool,
     error: Option<String>,
@@ -888,6 +890,7 @@ impl LiveApp {
             checking: false,
             last_check: None,
             first_done: false,
+            updated_at: 0,
             startup_partial: false,
             error: None,
             note: None,
@@ -1507,6 +1510,9 @@ impl LiveApp {
             for res in results {
                 // a partial (Twitch only) result: the full one is still on its way
                 self.checking = res.partial;
+                if !res.partial {
+                    self.updated_at = model::now_unix();
+                }
                 self.first_done = true;
                 let keep = res.error_free_or_partial();
                 reload |= res.auth_failed;
@@ -3154,6 +3160,11 @@ impl LiveApp {
             (!self.streams.is_empty())
                 .then(|| self.error.clone())
                 .flatten()
+        })
+        // otherwise when the list was last brought up to date, so it's clear it's done
+        .or_else(|| {
+            (self.updated_at > 0)
+                .then(|| format!("Updated {}", crate::chat::clock_at(self.updated_at)))
         });
         if let Some(t) = status {
             let painter = ui.ctx().layer_painter(egui::LayerId::new(
