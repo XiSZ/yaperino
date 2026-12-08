@@ -84,9 +84,6 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force dist | Out-Null
           Copy-Item target\release\live-streams.exe dist\Yaperino.exe
-          # the checksum the app's updater checks a download against
-          $h = (Get-FileHash dist\Yaperino.exe -Algorithm SHA256).Hash.ToLower()
-          Set-Content -NoNewline dist\Yaperino.exe.sha256 "$h  Yaperino.exe"
 
       - name: Package for Linux
         if: matrix.name == 'linux'
@@ -178,6 +175,10 @@ jobs:
           pattern: Yaperino-*
           path: dist
           merge-multiple: true
+
+      # the checksum the app's updater checks a downloaded Yaperino.exe against
+      - name: Checksum
+        run: cd dist && sha256sum Yaperino.exe > Yaperino.exe.sha256
 
       - uses: softprops/action-gh-release@v3
         with:
