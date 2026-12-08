@@ -307,6 +307,26 @@ mod tests {
         );
     }
 
+    /// Network test: the latest GitHub release downloads and matches its checksum.
+    #[test]
+    #[ignore]
+    fn latest_release_matches_its_checksum() {
+        let v: serde_json::Value = super::agent()
+            .get(super::LATEST)
+            .call()
+            .unwrap()
+            .body_mut()
+            .read_json()
+            .unwrap();
+        let r = super::release_of(&v).unwrap();
+        let exe = super::download(&r.exe, 200 * 1024 * 1024).unwrap();
+        let sum = super::download(&r.sha256, 4096).unwrap();
+        assert!(super::matches_checksum(
+            &exe,
+            &String::from_utf8_lossy(&sum)
+        ));
+    }
+
     #[test]
     fn checksum_must_match() {
         // sha256("abc")
