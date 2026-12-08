@@ -361,14 +361,75 @@ pub fn fetch_follow_list(agent: &ureq::Agent, auth: &Auth) -> Result<Vec<String>
 }
 
 pub enum Job {
-    /// Channel list, Twitch account, channels on other platforms (group -> links), and the
-    /// groups with an open tab.
+    /// Channel list, Twitch account, channels on other platforms (group -> links), the
+    /// groups with an open tab, and the kick.com / youtube.com sign-ins (their follows).
     Check(
         Vec<String>,
         Option<Auth>,
         Vec<(String, crate::platforms::Links)>,
         HashSet<String>,
+        Follows,
     ),
+}
+
+/// The kick.com and youtube.com sign-ins, to list who they follow when live.
+#[derive(Default)]
+pub struct Follows {
+    pub kick: Option<crate::weblogin::WebSession>,
+    pub youtube: Option<crate::weblogin::WebSession>,
+}
+
+/// How often the YouTube Subscriptions feed is asked (a big page; Kick's list is small
+/// and asked every round).
+const YOUTUBE_FOLLOWS_EVERY: Duration = Duration::from_secs(300);
+
+/// Adds the live followed Kick / YouTube channels to `links`, each as its own group (the
+/// tab key a chat opened from the list gets), keeping the last answer when asking fails.
+fn add_follows(
+    links: &mut Vec<(String, crate::platforms::Links)>,
+    f: &Follows,
+    kick: &mut Vec<String>,
+    youtube: &mut Option<(std::time::Instant, Vec<String>)>,
+) {
+    match &f.kick {
+        Some(s) => {
+            if let Ok(l) = crate::kick_auth::web_followed_live(s) {
+                *kick = l;
+            }
+        }
+        None => kick.clear(),
+    }
+    match &f.youtube {
+        Some(s) => {
+            if youtube
+                .as_ref()
+                .is_none_or(|(at, _)| at.elapsed() >= YOUTUBE_FOLLOWS_EVERY)
+            {
+                if let Ok(l) = crate::youtube_auth::web_followed_live(s) {
+                    *youtube = Some((std::time::Instant::now(), l));
+                }
+            }
+        }
+        None => *youtube = None,
+    }
+    for slug in kick.iter() {
+        links.push((
+            format!("kick:{slug}"),
+            crate::platforms::Links {
+                kick: slug.clone(),
+                ..Default::default()
+            },
+        ));
+    }
+    for id in youtube.iter().flat_map(|(_, l)| l) {
+        links.push((
+            format!("youtube:{id}"),
+            crate::platforms::Links {
+                youtube: id.clone(),
+                ..Default::default()
+            },
+        ));
+    }
 }
 
 /// A background worker so the window never freezes while asking.
@@ -379,7 +440,10 @@ pub fn spawn_worker(ctx: egui::Context) -> (Sender<Job>, Receiver<FetchResult>) 
         let mut checker = crate::platforms::LinkChecker::default();
         let mut follows: Option<(std::time::Instant, String, Vec<String>)> = None;
         let mut first = true;
-        while let Ok(Job::Check(list, auth, links, open)) = job_rx.recv() {
+        let (mut kick_follows, mut youtube_follows) = (Vec::new(), None);
+        while let Ok(Job::Check(list, auth, mut links, open, f)) = job_rx.recv() {
+            // after the links, so a followed channel already linked to a Twitch channel stays there
+            add_follows(&mut links, &f, &mut kick_follows, &mut youtube_follows);
             // other platforms in parallel with Twitch
             let other = std::thread::scope(|s| {
                 let h = (!links.is_empty()).then(|| s.spawn(|| checker.check(&links, &open)));

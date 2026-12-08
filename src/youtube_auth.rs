@@ -114,6 +114,44 @@ pub fn web_channel_name(s: &crate::weblogin::WebSession) -> Result<String, Strin
     )
 }
 
+/// The channels this youtube.com sign-in subscribes to that are live now (channel ids
+/// `UC...`), from the Subscriptions feed: one request instead of a page per channel.
+/// shortcut: only the feed's first page (its newest videos, where live ones are listed
+/// first); follow its continuation if live channels go missing.
+pub fn web_followed_live(s: &crate::weblogin::WebSession) -> Result<Vec<String>, String> {
+    let body = serde_json::json!({"context": {"client": {"clientName": "WEB", "clientVersion": WEB_VERSION, "hl": "en"}}, "browseId": "FEsubscriptions"});
+    let (status, answer) = web_post(s, "browse", WEB_VERSION, &body)?;
+    if status != 200 {
+        return Err(format!("YouTube answered {status}"));
+    }
+    let v: Value = serde_json::from_str(&answer).map_err(|e| e.to_string())?;
+    let mut out = Vec::new();
+    live_channels(&v, &mut out);
+    Ok(out)
+}
+
+/// Channel ids of the feed's videos with the LIVE badge.
+fn live_channels(v: &Value, out: &mut Vec<String>) {
+    match v {
+        Value::Object(m) => {
+            if let Some(l) = m.get("lockupViewModel") {
+                let text = l.to_string();
+                if text.contains("THUMBNAIL_OVERLAY_BADGE_STYLE_LIVE") {
+                    if let Some(id) = crate::platforms::between(&text, "\"browseId\":\"", "\"") {
+                        if id.starts_with("UC") && !out.iter().any(|o| o == id) {
+                            out.push(id.to_string());
+                        }
+                    }
+                }
+                return;
+            }
+            m.values().for_each(|x| live_channels(x, out));
+        }
+        Value::Array(a) => a.iter().for_each(|x| live_channels(x, out)),
+        _ => {}
+    }
+}
+
 /// Sends to a live video's chat with the youtube.com sign-in.
 pub fn web_send(s: &crate::weblogin::WebSession, video_id: &str, text: &str) -> Result<(), String> {
     let cookie = s.header();
@@ -464,6 +502,21 @@ mod tests {
         assert!(u.contains("redirect_uri=http%3A%2F%2F127.0.0.1%3A5555"));
         assert!(u.contains("code_challenge_method=S256"));
         assert!(u.contains("youtube.force-ssl"));
+    }
+
+    #[test]
+    fn live_channels_takes_only_live_videos() {
+        let v: serde_json::Value = serde_json::from_str(
+            r#"{"items":[
+                {"lockupViewModel":{"contentId":"v1","badge":"THUMBNAIL_OVERLAY_BADGE_STYLE_LIVE","x":{"browseId":"UCaaa"}}},
+                {"lockupViewModel":{"contentId":"v2","badge":"THUMBNAIL_OVERLAY_BADGE_STYLE_DEFAULT","x":{"browseId":"UCbbb"}}},
+                {"lockupViewModel":{"contentId":"v3","badge":"THUMBNAIL_OVERLAY_BADGE_STYLE_LIVE","x":{"browseId":"UCaaa"}}}
+            ]}"#,
+        )
+        .unwrap();
+        let mut out = Vec::new();
+        super::live_channels(&v, &mut out);
+        assert_eq!(out, vec!["UCaaa"]);
     }
 
     #[test]

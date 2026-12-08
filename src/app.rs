@@ -1462,7 +1462,20 @@ impl LiveApp {
                 );
             }
             let open: HashSet<String> = self.chats.iter().map(|t| t.login.clone()).collect();
-            if tx.send(Job::Check(list, auth, links, open)).is_ok() {
+            let follows = crate::fetch::Follows {
+                kick: self
+                    .settings
+                    .kick
+                    .session
+                    .get("session_token")
+                    .map(|_| self.settings.kick.session.clone()),
+                youtube: (!self.settings.youtube.session.is_empty())
+                    .then(|| self.settings.youtube.session.clone()),
+            };
+            if tx
+                .send(Job::Check(list, auth, links, open, follows))
+                .is_ok()
+            {
                 self.checking = true;
             }
         }

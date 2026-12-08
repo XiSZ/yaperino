@@ -49,6 +49,7 @@ impl KickSaved {
 
 pub const WEB_USER: &str = "https://kick.com/api/v1/user";
 pub const WEB_SEND: &str = "https://kick.com/api/v2/messages/send/";
+pub const WEB_FOLLOWED_LIVE: &str = "https://kick.com/api/v1/user/livestreams";
 
 fn web_headers(s: &crate::weblogin::WebSession) -> Vec<(&'static str, String)> {
     let mut h = vec![
@@ -86,6 +87,29 @@ pub fn web_whoami(s: &crate::weblogin::WebSession) -> Result<(String, u64), Stri
         return Err("Kick didn't say who is signed in".into());
     }
     Ok((name, id))
+}
+
+/// The channels this kick.com sign-in follows that are live now (their slugs): what
+/// kick.com's own "Following" list asks. Only reads.
+pub fn web_followed_live(s: &crate::weblogin::WebSession) -> Result<Vec<String>, String> {
+    let h = web_headers(s);
+    let hr: Vec<(&str, &str)> = h.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    let (status, body) =
+        crate::platforms::curl_as("GET", WEB_FOLLOWED_LIVE, &hr, None, &s.user_agent)?;
+    if status != 200 {
+        return Err(format!("Kick answered {status}"));
+    }
+    let v: Value = serde_json::from_str(&body).map_err(|e| e.to_string())?;
+    Ok(followed_slugs(&v))
+}
+
+fn followed_slugs(v: &Value) -> Vec<String> {
+    v.as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|s| s.pointer("/channel/slug").and_then(Value::as_str))
+        .map(str::to_lowercase)
+        .collect()
 }
 
 /// Sends to a chatroom with the kick.com sign-in.
@@ -281,6 +305,15 @@ pub fn fresh(saved: &KickSaved) -> Result<KickSaved, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn followed_slugs_reads_live_follows() {
+        let v: serde_json::Value = serde_json::from_str(
+            r#"[{"is_live":true,"channel":{"slug":"Limonify","id":1}},{"channel":{"slug":"other"}},{"no":1}]"#,
+        )
+        .unwrap();
+        assert_eq!(super::followed_slugs(&v), vec!["limonify", "other"]);
+    }
 
     #[test]
     fn authorize_url_has_pkce_and_redirect() {

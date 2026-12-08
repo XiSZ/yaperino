@@ -565,7 +565,10 @@ pub fn youtube_live(channel: &str) -> Result<Option<(Stream, String)>, String> {
         "\"",
     )
     .unwrap_or("");
-    if video.is_empty() || !page.contains("\"isLiveNow\":true") {
+    // `isLiveNow` sits in the page's microformat, which some live streams' pages (e.g.
+    // age-restricted ones) leave out; the player's `videoDetails.isLive` is always there
+    let live = page.contains("\"isLiveNow\":true") || page.contains("\"isLive\":true");
+    if video.is_empty() || !live {
         return Ok(None);
     }
     let title = between(&page, "<meta name=\"title\" content=\"", "\"")
