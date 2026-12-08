@@ -2890,18 +2890,21 @@ impl LiveApp {
                 .live_tab
                 .filter(|t| live.iter().any(|(p, _)| p == t))
                 .unwrap_or(live[0].0);
-            ui.horizontal(|ui| {
-                for &(p, n) in &live {
-                    let st = crate::style::TabState {
-                        selected: p == tab,
-                        ..Default::default()
-                    };
-                    let label = format!("{} ({n})", p.label());
-                    if crate::style::tab_button(ui, &label, st, 0.0).0.clicked() {
-                        self.live_tab = Some(p);
+            // no bar for a single platform: one tab would only take a row
+            if live.len() > 1 {
+                ui.horizontal(|ui| {
+                    for &(p, n) in &live {
+                        let st = crate::style::TabState {
+                            selected: p == tab,
+                            ..Default::default()
+                        };
+                        let label = format!("{} ({n})", p.label());
+                        if crate::style::tab_button(ui, &label, st, 0.0).0.clicked() {
+                            self.live_tab = Some(p);
+                        }
                     }
-                }
-            });
+                });
+            }
             shown.retain(|&i| self.streams[i].platform == tab);
         }
 
@@ -2933,11 +2936,12 @@ impl LiveApp {
         }
         // Delete: leave the selected stream's chat (Enter joins it)
         if delete && !typing && !self.show_removed {
-            if let Some(s) = self
-                .selected
-                .as_ref()
-                .and_then(|l| self.streams.iter().find(|s| &s.login == l))
-            {
+            if let Some(s) = self.selected.as_ref().and_then(|l| {
+                shown
+                    .iter()
+                    .map(|&i| &self.streams[i])
+                    .find(|s| &s.login == l)
+            }) {
                 action = Some(RowAction::Leave(if s.group.is_empty() {
                     s.login.clone()
                 } else {
@@ -2949,11 +2953,12 @@ impl LiveApp {
             // Enter with several picked streams opens them all
             action = Some(RowAction::OpenSelected);
         } else if enter && !typing && !self.show_removed {
-            if let Some(s) = self
-                .selected
-                .as_ref()
-                .and_then(|l| self.streams.iter().find(|s| &s.login == l))
-            {
+            if let Some(s) = self.selected.as_ref().and_then(|l| {
+                shown
+                    .iter()
+                    .map(|&i| &self.streams[i])
+                    .find(|s| &s.login == l)
+            }) {
                 open = Some((s.group.clone(), s.display_name.clone()));
             }
         }
