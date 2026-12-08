@@ -3256,6 +3256,36 @@ impl LiveApp {
             };
             ui.label(format!("Running on {system}"));
             ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.checkbox(
+                    &mut self.settings.check_updates,
+                    "Check for new versions automatically",
+                );
+                if ui.button("Check now").clicked() {
+                    let ctx = ui.ctx().clone();
+                    self.updater.check(&ctx, true);
+                }
+            });
+            use crate::update::State;
+            match self.updater.state() {
+                State::UpToDate => {
+                    ui.label("This is the latest version.");
+                }
+                State::Available(r) | State::InstallFailed(r, _) => {
+                    ui.label(format!(
+                        "Yaperino {} is out: see the bar over the chats.",
+                        r.version
+                    ));
+                }
+                State::Installing(r) => {
+                    ui.label(format!("Downloading Yaperino {}...", r.version));
+                }
+                State::CheckFailed(e) => {
+                    ui.label(format!("Couldn't ask GitHub: {e}"));
+                }
+                State::Unknown => {}
+            }
+            ui.add_space(4.0);
             if let Some(dir) = crate::paths::app_dir() {
                 let shown = dir.display().to_string();
                 link_line(

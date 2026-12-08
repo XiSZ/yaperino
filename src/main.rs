@@ -35,6 +35,7 @@ mod streamlink;
 mod style;
 mod tiktokchat;
 mod tray;
+mod update;
 mod weblogin;
 mod youtube_auth;
 
@@ -254,6 +255,7 @@ fn main() -> eframe::Result<()> {
         if let Some(file) = file {
             keep_good_settings(&file);
         }
+        crate::update::clean_up();
     }
     eframe::run_native(
         APP_ID,

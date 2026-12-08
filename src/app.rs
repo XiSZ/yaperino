@@ -76,6 +76,8 @@ pub struct Settings {
     pub links: HashMap<String, Links>,
     /// Use the Kick account Moltorino is signed in with, for sending to Kick.
     pub use_moltorino_kick: bool,
+    /// Ask GitHub for new versions and offer them (Settings > About).
+    pub check_updates: bool,
     /// Which platform the message box sends to.
     pub send_platform: Platform,
     /// Seconds between live checks.
@@ -274,6 +276,7 @@ impl Default for Settings {
             favs_only: false,
             links: HashMap::new(),
             use_moltorino_kick: true,
+            check_updates: true,
             send_platform: Platform::Twitch,
             refresh_secs: REFRESH_SECS,
             chat_font: 13.0,
@@ -713,6 +716,8 @@ pub struct LiveApp {
     live_focused: bool,
     /// The live list's platform tab shown (Settings > Live > tabs).
     live_tab: Option<Platform>,
+    /// New versions (the bar over the chats, Settings > About).
+    pub(crate) updater: crate::update::Updater,
     /// The next opened channel becomes a split in the current tab (Ctrl+T).
     open_split_next: bool,
     /// Name matching: Twitch channels (follows, list, joined) still to look up on Kick,
@@ -957,6 +962,7 @@ impl LiveApp {
             live_open: false,
             live_focused: false,
             live_tab: None,
+            updater: Default::default(),
             open_split_next: false,
             match_queue: VecDeque::new(),
             match_queued: HashSet::new(),
@@ -1172,6 +1178,13 @@ impl LiveApp {
                 // the first live check waits for the account so follows are included
                 app.load_account();
             }
+        }
+        // screenshot test only: the bar offering a new version
+        if demo && std::env::var("LIVE_STREAMS_SHOT_UPDATE").is_ok() {
+            app.updater.pretend(crate::update::Release {
+                version: "9.9.9".into(),
+                ..Default::default()
+            });
         }
         app
     }

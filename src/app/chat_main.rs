@@ -1404,6 +1404,10 @@ impl LiveApp {
                     .show(ui, |ui| self.tab_strip(ui, &mut act, false));
             }
         }
+        if !self.demo && self.settings.check_updates {
+            self.updater.check(ui.ctx(), false);
+        }
+        self.updater.bar(ui);
         // ---- the splits of the current tab
         egui::CentralPanel::no_frame()
             .frame(egui::Frame::new().fill(crate::style::theme::c().window_bg))
