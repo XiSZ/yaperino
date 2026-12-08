@@ -322,6 +322,8 @@ const GENERAL_SECTIONS: [&str; 4] = ["Interface", "Chat", "Translation", "Emotes
 #[derive(Default)]
 pub struct SettingsUi {
     pub open: bool,
+    /// Opened again while open: bring the window back (it may be minimized or behind).
+    pub raise: bool,
     pub page: Page,
     pub search: String,
     /// The search the page was last chosen for (a new one lands where it's found).
@@ -379,6 +381,7 @@ fn heading(ui: &mut egui::Ui, text: &'static str, _color: Color32) {
 
 impl LiveApp {
     pub(super) fn open_settings(&mut self, page: Page) {
+        self.settings_ui.raise = self.settings_ui.open;
         self.settings_ui.open = true;
         self.settings_ui.page = page;
     }
@@ -423,6 +426,11 @@ impl LiveApp {
                 builder,
                 |ui, _| {
                     super::chat_main::keep_on_main(ui.ctx(), main);
+                    if std::mem::take(&mut self.settings_ui.raise) {
+                        ui.ctx()
+                            .send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                        ui.ctx().send_viewport_cmd(egui::ViewportCommand::Focus);
+                    }
                     if ui.ctx().input(|i| i.viewport().close_requested()) {
                         // closing the window keeps what was changed (as Ok)
                         done = Some(true);
