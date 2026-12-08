@@ -107,6 +107,8 @@ pub struct Settings {
     pub highlight_mentions: bool,
     /// One section per platform in the live list.
     pub group_by_platform: bool,
+    /// The live list in tabs, one per platform, instead of one list.
+    pub live_tabs: bool,
     /// Split header (Chatterino's header settings): viewers, uptime, title, game.
     pub header_viewers: bool,
     pub header_uptime: bool,
@@ -293,6 +295,7 @@ impl Default for Settings {
             separators: false,
             highlight_mentions: true,
             group_by_platform: true,
+            live_tabs: false,
             header_viewers: true,
             header_uptime: true,
             header_title: true,
@@ -708,6 +711,8 @@ pub struct LiveApp {
     live_open: bool,
     /// It has had the focus since it opened (losing it then closes the window).
     live_focused: bool,
+    /// The live list's platform tab shown (Settings > Live > tabs).
+    live_tab: Option<Platform>,
     /// The next opened channel becomes a split in the current tab (Ctrl+T).
     open_split_next: bool,
     /// Name matching: Twitch channels (follows, list, joined) still to look up on Kick,
@@ -857,6 +862,10 @@ impl LiveApp {
             read.unwrap_or_default()
         };
         let mut settings = settings;
+        // screenshot test only: the live list in platform tabs
+        if demo && std::env::var("LIVE_STREAMS_SHOT_LIVE_TABS").is_ok() {
+            settings.live_tabs = true;
+        }
         // screenshot test only: spellcheck languages (LIVE_STREAMS_SHOT_LANGS=de,tr,fr)
         if let (true, Ok(l)) = (demo, std::env::var("LIVE_STREAMS_SHOT_LANGS")) {
             settings.spell_languages = l.split(',').map(|s| s.trim().to_string()).collect();
@@ -947,6 +956,7 @@ impl LiveApp {
             change_channel: None,
             live_open: false,
             live_focused: false,
+            live_tab: None,
             open_split_next: false,
             match_queue: VecDeque::new(),
             match_queued: HashSet::new(),
@@ -2860,7 +2870,40 @@ impl LiveApp {
         let now = model::now_unix();
         let mut open: Option<(String, String)> = None;
         let mut action: Option<RowAction> = None;
-        let shown = self.shown_streams();
+        let mut shown = self.shown_streams();
+        // one tab per platform that has someone live, with how many
+        if self.settings.live_tabs && !self.show_removed && !shown.is_empty() {
+            let live: Vec<(Platform, usize)> = Platform::ALL
+                .iter()
+                .map(|&p| {
+                    (
+                        p,
+                        shown
+                            .iter()
+                            .filter(|&&i| self.streams[i].platform == p)
+                            .count(),
+                    )
+                })
+                .filter(|&(_, n)| n > 0)
+                .collect();
+            let tab = self
+                .live_tab
+                .filter(|t| live.iter().any(|(p, _)| p == t))
+                .unwrap_or(live[0].0);
+            ui.horizontal(|ui| {
+                for &(p, n) in &live {
+                    let st = crate::style::TabState {
+                        selected: p == tab,
+                        ..Default::default()
+                    };
+                    let label = format!("{} ({n})", p.label());
+                    if crate::style::tab_button(ui, &label, st, 0.0).0.clicked() {
+                        self.live_tab = Some(p);
+                    }
+                }
+            });
+            shown.retain(|&i| self.streams[i].platform == tab);
+        }
 
         // keyboard: up/down to select, Enter or Space to open chat, F5 to refresh
         let (up, down, enter, f5, delete) = ctx.input(|i| {

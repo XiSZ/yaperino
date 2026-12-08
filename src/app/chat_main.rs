@@ -2803,12 +2803,14 @@ impl LiveApp {
             .id(egui::Id::unique("emote-menu"))
             .open(&mut open)
             .collapsible(false)
-            // centred, Chatterino's emote popup size; it can be resized
-            .default_size([620.0, 500.0])
+            // opens centred, Chatterino's emote popup size; it can be moved and resized
+            .default_rect(egui::Rect::from_center_size(
+                ctx.content_rect().center(),
+                Vec2::new(620.0, 500.0),
+            ))
             .min_size([320.0, 260.0])
             .max_size([980.0, 840.0])
             .resizable(true)
-            .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
             .show(ctx, |ui| {
                 ui.add(egui::TextEdit::singleline(&mut self.emote_search).hint_text("Search all emotes...").desired_width(f32::INFINITY));
                 let q = self.emote_search.trim().to_lowercase();

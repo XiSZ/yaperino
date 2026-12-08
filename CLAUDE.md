@@ -62,6 +62,7 @@ and exits. It never loads sign-ins, never saves settings and never touches the n
 | Variable | Shows |
 |---|---|
 | `LIVE_STREAMS_SHOT_LIVE=1` | the Live Streams window (compare with the Chatty reference picture) |
+| `LIVE_STREAMS_SHOT_LIVE_TABS=1` | with `_LIVE`: the live list in one tab per platform (Settings > Live) |
 | `LIVE_STREAMS_SHOT_CHATS=1` | chat tabs with sample messages and emotes |
 | `LIVE_STREAMS_SHOT_SETTINGS=<page>` | a Settings page: accounts, nicknames, commands, highlights, ignores, filters, hotkeys, moderation, notifications, live, platforms, tools, customization, plugins, about |
 | `LIVE_STREAMS_SHOT_MENU=<m>` | an open menu: tab, split, account, preview, platform |

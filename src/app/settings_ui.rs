@@ -1409,6 +1409,10 @@ impl LiveApp {
             "One section per platform (Twitch, Kick, YouTube, TikTok)",
         );
         ui.checkbox(
+            &mut self.settings.live_tabs,
+            "One tab per platform instead of one list",
+        );
+        ui.checkbox(
             &mut self.settings.match_names,
             "Find followed and joined channels on Kick, YouTube and TikTok by the same name, and list them there when live",
         );
