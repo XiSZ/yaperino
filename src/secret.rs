@@ -205,9 +205,12 @@ mod tests {
             token: "abc123".into(),
         };
         let text = ron::to_string(&t).unwrap();
-        assert!(!text.contains("abc123"));
+        // only Windows encrypts; elsewhere the value stays plain text
         #[cfg(windows)]
-        assert!(text.contains("enc1:"), "{text}");
+        {
+            assert!(!text.contains("abc123"));
+            assert!(text.contains("enc1:"), "{text}");
+        }
         let back: T = ron::from_str(&text).unwrap();
         assert_eq!(back.token, "abc123");
         assert_eq!(unprotect(&protect("")), "");

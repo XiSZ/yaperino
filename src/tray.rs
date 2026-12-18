@@ -5,7 +5,9 @@
 //! The window is shown and hidden through Windows itself: while it's hidden, eframe stops
 //! running the app, so the tray's events can't wait for the app to act on them.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
+#[cfg(windows)]
+use std::sync::atomic::Ordering;
 
 /// The tray menu's "Quit" was picked: the next close really quits.
 pub static QUIT: AtomicBool = AtomicBool::new(false);
@@ -45,6 +47,7 @@ pub fn hide(hwnd: isize) {
 }
 
 /// Shows the window again and brings it to the front.
+#[cfg_attr(not(windows), allow(dead_code))] // only the Windows tray calls it
 pub fn show(hwnd: isize) {
     #[cfg(windows)]
     unsafe {
