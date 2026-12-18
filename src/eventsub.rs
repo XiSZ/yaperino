@@ -9,7 +9,7 @@
 //! are asked to sign in again. After any drop it connects fresh and subscribes again.
 
 use serde_json::Value;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::net::TcpStream;
 use std::sync::mpsc::{Receiver, Sender};
 use std::time::{Duration, Instant};
@@ -108,11 +108,32 @@ struct State {
     failed: HashSet<String>,
     /// Subscription ids per channel (to remove them when a chat closes).
     subs: HashMap<String, Vec<String>>,
+    /// The latest notification message ids (Twitch may send one twice).
+    recent: VecDeque<String>,
+    /// Twitch said the token is no longer valid (401): nothing is tried until a new sign-in.
+    expired: bool,
 }
 
 impl State {
+    /// False for a message id seen among the last few hundred.
+    fn first_time(&mut self, id: &str) -> bool {
+        if id.is_empty() {
+            return true;
+        }
+        if self.recent.iter().any(|r| r == id) {
+            return false;
+        }
+        if self.recent.len() >= 300 {
+            self.recent.pop_front();
+        }
+        self.recent.push_back(id.to_string());
+        true
+    }
+
     fn wanted(&self) -> bool {
-        self.auth.is_some() && self.watched.keys().any(|l| !self.failed.contains(l))
+        self.auth.is_some()
+            && !self.expired
+            && self.watched.keys().any(|l| !self.failed.contains(l))
     }
 
     /// Applies a command; true when the sign-in changed.
@@ -123,6 +144,7 @@ impl State {
                     self.auth = a;
                     self.failed.clear();
                     self.subs.clear();
+                    self.expired = false;
                     return true;
                 }
             }
@@ -157,6 +179,8 @@ fn run(rx: Receiver<EsCmd>, emit: impl Fn(EsEvent)) {
         match session(&mut st, &rx, &emit) {
             Ok(true) => return,
             Ok(false) => backoff = 0,
+            // an expired sign-in waits for a new one, then connects right away
+            Err(_) if st.expired => backoff = 0,
             Err(_) => backoff = (backoff * 2).clamp(2, 60),
         }
     }
@@ -175,20 +199,22 @@ fn set_timeout(s: &MaybeTlsStream<TcpStream>) {
     }
 }
 
-/// One connection. Ok(true): the app is gone; Ok(false): connect again.
-fn session(st: &mut State, rx: &Receiver<EsCmd>, emit: &impl Fn(EsEvent)) -> Result<bool, String> {
-    let (mut ws, _) = tungstenite::connect(URL).map_err(|e| e.to_string())?;
+type Ws = tungstenite::WebSocket<MaybeTlsStream<TcpStream>>;
+
+/// Connects and waits for the welcome: (socket, session id, keepalive seconds).
+fn connect(url: &str) -> Result<(Ws, String, u64), String> {
+    let (mut ws, _) = tungstenite::connect(url).map_err(|e| e.to_string())?;
     set_timeout(ws.get_ref());
     // the welcome carries the session id the subscriptions are made for
     let start = Instant::now();
-    let (session_id, keepalive) = loop {
+    loop {
         if start.elapsed() > Duration::from_secs(15) {
             return Err("no welcome from Twitch".into());
         }
         match ws.read() {
             Ok(Message::Text(t)) => {
-                if let Some(w) = parse_welcome(&t) {
-                    break w;
+                if let Some((id, keepalive)) = parse_welcome(&t) {
+                    return Ok((ws, id, keepalive));
                 }
             }
             Ok(Message::Close(_)) => return Err("closed".into()),
@@ -200,7 +226,13 @@ fn session(st: &mut State, rx: &Receiver<EsCmd>, emit: &impl Fn(EsEvent)) -> Res
                 ) => {}
             Err(e) => return Err(e.to_string()),
         }
-    };
+    }
+}
+
+/// One connection. Ok(true): the app is gone; Ok(false): connect again; Err: connect
+/// again after the backoff (network trouble, Twitch busy).
+fn session(st: &mut State, rx: &Receiver<EsCmd>, emit: &impl Fn(EsEvent)) -> Result<bool, String> {
+    let (mut ws, mut session_id, mut keepalive) = connect(URL)?;
     st.subs.clear();
     let channels: Vec<(String, String)> = st
         .watched
@@ -209,7 +241,7 @@ fn session(st: &mut State, rx: &Receiver<EsCmd>, emit: &impl Fn(EsEvent)) -> Res
         .map(|(l, id)| (l.clone(), id.clone()))
         .collect();
     for (login, id) in channels {
-        subscribe(st, &session_id, &login, &id, emit);
+        subscribe(st, &session_id, &login, &id, emit)?;
     }
     if st.subs.is_empty() {
         // nothing could be subscribed: Twitch would close it anyway
@@ -224,14 +256,15 @@ fn session(st: &mut State, rx: &Receiver<EsCmd>, emit: &impl Fn(EsEvent)) -> Res
                     let new = st.watched.get(&login) != Some(&id);
                     st.watched.insert(login.clone(), id.clone());
                     if new && !st.subs.contains_key(&login) {
-                        subscribe(st, &session_id, &login, &id, emit);
+                        subscribe(st, &session_id, &login, &id, emit)?;
                     }
                 }
                 Ok(EsCmd::Unwatch(login)) => {
                     st.watched.remove(&login);
                     st.failed.remove(&login);
                     if let (Some(ids), Some(a)) = (st.subs.remove(&login), st.auth.as_ref()) {
-                        for id in ids {
+                        // an empty id is a 409 "already there": nothing to remove by id
+                        for id in ids.into_iter().filter(|id| !id.is_empty()) {
                             let _ = helix(
                                 a,
                                 "DELETE",
@@ -265,14 +298,26 @@ fn session(st: &mut State, rx: &Receiver<EsCmd>, emit: &impl Fn(EsEvent)) -> Res
                 let v: Value = serde_json::from_str(&t).unwrap_or(Value::Null);
                 match v["metadata"]["message_type"].as_str().unwrap_or_default() {
                     "notification" => {
-                        if let Some(e) = parse_notification(&v) {
-                            emit(e);
+                        // Twitch may send a message more than once (e.g. around a reconnect)
+                        if st.first_time(v["metadata"]["message_id"].as_str().unwrap_or_default()) {
+                            if let Some(e) = parse_notification(&v) {
+                                emit(e);
+                            }
                         }
                     }
-                    // a fresh connection (and subscriptions) instead of moving this one
+                    // Twitch moves the subscriptions to reconnect_url (no events lost);
+                    // without one, a fresh connection subscribes again
                     "session_reconnect" => {
+                        let Some(url) = v["payload"]["session"]["reconnect_url"].as_str() else {
+                            let _ = ws.close(None);
+                            return Ok(false);
+                        };
+                        let (new, id, k) = connect(url)?;
                         let _ = ws.close(None);
-                        return Ok(false);
+                        ws = new;
+                        session_id = id;
+                        keepalive = k;
+                        last = Instant::now();
                     }
                     _ => {}
                 }
@@ -303,12 +348,48 @@ fn parse_welcome(text: &str) -> Option<(String, u64)> {
     ))
 }
 
-/// Subscribes a channel's kinds; tells the chat once when permissions are missing.
-fn subscribe(st: &mut State, session_id: &str, login: &str, id: &str, emit: &impl Fn(EsEvent)) {
-    let Some(auth) = st.auth.clone() else { return };
+/// What a subscribe answer means.
+#[derive(Debug, PartialEq)]
+enum SubResult {
+    /// Subscribed (the id; empty for a 409 "already there", counted as subscribed).
+    Made(String),
+    /// Twitch won't do it (not a moderator there, permissions): asking again won't help.
+    Refused,
+    /// 401: the sign-in expired; wait for a new one instead of asking again.
+    Expired,
+    /// Network error, 400 (e.g. the session already closed), 429, 5xx ...: try again after
+    /// the backoff.
+    Retry,
+}
+
+fn sub_result(r: &Result<(u16, String), String>) -> SubResult {
+    match r {
+        Ok((202, body)) => {
+            let v: Value = serde_json::from_str(body).unwrap_or(Value::Null);
+            SubResult::Made(s(&v["data"][0]["id"]))
+        }
+        Ok((409, _)) => SubResult::Made(String::new()),
+        Ok((401, _)) => SubResult::Expired,
+        Ok((403 | 404, _)) => SubResult::Refused,
+        _ => SubResult::Retry,
+    }
+}
+
+/// Subscribes a channel's kinds; tells the chat once when permissions are missing. Err
+/// when Twitch couldn't be asked properly (the session reconnects after the backoff); only
+/// a refusal puts the channel in `failed`.
+fn subscribe(
+    st: &mut State,
+    session_id: &str,
+    login: &str,
+    id: &str,
+    emit: &impl Fn(EsEvent),
+) -> Result<(), String> {
+    let Some(auth) = st.auth.clone() else {
+        return Ok(());
+    };
     let mut ids = Vec::new();
     let mut missing = false;
-    let mut not_mod = false;
     for (kind, version, needs) in KINDS {
         if !auth.scopes.is_empty() && !needs.iter().all(|s| auth.scopes.iter().any(|h| h == s)) {
             missing = true;
@@ -320,15 +401,18 @@ fn subscribe(st: &mut State, session_id: &str, login: &str, id: &str, emit: &imp
             "condition": {"broadcaster_user_id": id, "moderator_user_id": auth.user_id},
             "transport": {"method": "websocket", "session_id": session_id},
         });
-        match helix(&auth, "POST", "eventsub/subscriptions", Some(body)) {
-            Ok((202, body)) => {
-                let v: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
-                ids.push(v["data"][0]["id"].as_str().unwrap_or_default().to_string());
+        match sub_result(&helix(&auth, "POST", "eventsub/subscriptions", Some(body))) {
+            SubResult::Made(sub) => ids.push(sub),
+            SubResult::Refused => {}
+            SubResult::Expired => {
+                st.expired = true;
+                emit(EsEvent::Notice(
+                    login.to_string(),
+                    "Twitch says the sign-in has expired: sign in to Twitch again (Settings > Accounts) for AutoMod, unban requests and the mod log.".into(),
+                ));
+                return Err("sign-in expired".into());
             }
-            // already there
-            Ok((409, _)) => ids.push(String::new()),
-            Ok((403, _)) => not_mod = true,
-            _ => {}
+            SubResult::Retry => return Err(format!("couldn't subscribe {kind} for {login}")),
         }
     }
     if missing {
@@ -338,13 +422,12 @@ fn subscribe(st: &mut State, session_id: &str, login: &str, id: &str, emit: &imp
         ));
     }
     if ids.is_empty() {
+        // refused or no permissions: not tried again until the sign-in changes
         st.failed.insert(login.to_string());
-        if not_mod && !missing {
-            // the chat said moderator, Twitch disagrees: nothing to show
-        }
     } else {
         st.subs.insert(login.to_string(), ids);
     }
+    Ok(())
 }
 
 fn helix(
@@ -484,6 +567,36 @@ mod tests {
             parse_welcome(r#"{"metadata":{"message_type":"session_keepalive"}}"#),
             None
         );
+    }
+
+    #[test]
+    fn only_refusals_block_a_channel() {
+        let made = Ok((202, r#"{"data":[{"id":"abc"}]}"#.to_string()));
+        assert_eq!(sub_result(&made), SubResult::Made("abc".into()));
+        assert_eq!(
+            sub_result(&Ok((409, String::new()))),
+            SubResult::Made(String::new())
+        );
+        assert_eq!(sub_result(&Ok((403, String::new()))), SubResult::Refused);
+        assert_eq!(sub_result(&Ok((401, String::new()))), SubResult::Expired);
+        for code in [400, 429, 500, 503] {
+            assert_eq!(sub_result(&Ok((code, String::new()))), SubResult::Retry);
+        }
+        assert_eq!(sub_result(&Err("timeout".into())), SubResult::Retry);
+    }
+
+    #[test]
+    fn repeated_notifications_are_dropped() {
+        let mut st = State::default();
+        assert!(st.first_time("a"));
+        assert!(!st.first_time("a"));
+        assert!(st.first_time(""));
+        assert!(st.first_time(""));
+        for i in 0..300 {
+            st.first_time(&i.to_string());
+        }
+        assert!(st.recent.len() <= 300);
+        assert!(st.first_time("a"));
     }
 
     /// Network: Twitch's EventSub server answers with a welcome (no sign-in needed for that;

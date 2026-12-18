@@ -453,49 +453,63 @@ pub fn spawn_worker(ctx: egui::Context) -> (Sender<Job>, Receiver<FetchResult>) 
         let mut first = true;
         let (mut kick_follows, mut youtube_follows) = (Vec::new(), None);
         while let Ok(Job::Check(list, auth, mut links, open, f)) = job_rx.recv() {
-            // after the links, so a followed channel already linked to a Twitch channel stays there
-            add_follows(&mut links, &f, &mut kick_follows, &mut youtube_follows);
-            // other platforms in parallel with Twitch
-            let other = std::thread::scope(|s| {
-                let h = (!links.is_empty()).then(|| s.spawn(|| checker.check(&links, &open)));
-                let mut r = fetch_live(&list, auth.as_ref());
-                // first check after starting: show Twitch's answer at once instead of
-                // waiting for every Kick / YouTube / TikTok channel (that can take a while)
-                if first && h.as_ref().is_some_and(|h| !h.is_finished()) {
-                    let _ = res_tx.send(FetchResult {
-                        streams: r.streams.clone(),
-                        error: r.error.clone(),
-                        followed: r.followed,
-                        auth_failed: r.auth_failed,
-                        other: None,
-                        follows: None,
-                        partial: true,
-                    });
-                    ctx.request_repaint();
-                }
-                first = false;
-                // the whole follow list, now and then (for name matching on other platforms)
-                if let Some(a) = &auth {
-                    let stale = follows.as_ref().is_none_or(|(at, user, _)| {
-                        *user != a.user_id || at.elapsed() >= FOLLOWS_EVERY
-                    });
-                    if stale {
-                        if let Ok(f) = fetch_follow_list(&agent(), a) {
-                            follows = Some((std::time::Instant::now(), a.user_id.clone(), f));
-                        }
+            // a panic in one round must not end the worker: the app would wait for an answer
+            // forever ("updating..." stays, no more checks); it gets an error result instead
+            let round = std::panic::AssertUnwindSafe(|| {
+                // after the links, so a followed channel already linked to a Twitch channel stays there
+                add_follows(&mut links, &f, &mut kick_follows, &mut youtube_follows);
+                // other platforms in parallel with Twitch
+                let other = std::thread::scope(|s| {
+                    let h = (!links.is_empty()).then(|| s.spawn(|| checker.check(&links, &open)));
+                    let mut r = fetch_live(&list, auth.as_ref());
+                    // first check after starting: show Twitch's answer at once instead of
+                    // waiting for every Kick / YouTube / TikTok channel (that can take a while)
+                    if first && h.as_ref().is_some_and(|h| !h.is_finished()) {
+                        let _ = res_tx.send(FetchResult {
+                            streams: r.streams.clone(),
+                            error: r.error.clone(),
+                            followed: r.followed,
+                            auth_failed: r.auth_failed,
+                            other: None,
+                            follows: None,
+                            partial: true,
+                        });
+                        ctx.request_repaint();
                     }
-                    r.follows = follows
-                        .as_ref()
-                        .filter(|(_, u, _)| *u == a.user_id)
-                        .map(|(_, _, f)| f.clone());
+                    first = false;
+                    // the whole follow list, now and then (for name matching on other platforms)
+                    if let Some(a) = &auth {
+                        let stale = follows.as_ref().is_none_or(|(at, user, _)| {
+                            *user != a.user_id || at.elapsed() >= FOLLOWS_EVERY
+                        });
+                        if stale {
+                            if let Ok(f) = fetch_follow_list(&agent(), a) {
+                                follows = Some((std::time::Instant::now(), a.user_id.clone(), f));
+                            }
+                        }
+                        r.follows = follows
+                            .as_ref()
+                            .filter(|(_, u, _)| *u == a.user_id)
+                            .map(|(_, _, f)| f.clone());
+                    }
+                    (h.and_then(|h| h.join().ok()), r)
+                });
+                let (other, mut r) = other;
+                if let Some(o) = other {
+                    r.streams.extend(o.streams.iter().cloned());
+                    r.other = Some(o);
                 }
-                (h.and_then(|h| h.join().ok()), r)
+                r
             });
-            let (other, mut r) = other;
-            if let Some(o) = other {
-                r.streams.extend(o.streams.iter().cloned());
-                r.other = Some(o);
-            }
+            let r = std::panic::catch_unwind(round).unwrap_or_else(|_| FetchResult {
+                streams: Vec::new(),
+                error: Some("internal error, trying again next round".into()),
+                followed: None,
+                auth_failed: false,
+                other: None,
+                follows: None,
+                partial: false,
+            });
             if res_tx.send(r).is_err() {
                 break;
             }

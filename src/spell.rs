@@ -366,6 +366,8 @@ pub fn word_forms(text: &str) -> Vec<&str> {
 }
 
 #[cfg(test)]
+// `[6..13]` is meant: one misspelled range expected, not a list of 6..13
+#[allow(clippy::single_range_in_vec_init)]
 mod tests {
     use super::*;
 

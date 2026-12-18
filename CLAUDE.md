@@ -92,9 +92,12 @@ Network tests: `LIVE_STREAMS_TEST_LOGIN` (Chatterino login-info format), then
 | File | What it holds |
 |---|---|
 | `main.rs` | start-up, flags (`--screenshot`, `--web-login`, `--write-logo`, `--uninstall`), `run_from_copy`, window setup (no OS decorations) |
-| `app.rs` | `Settings` (everything saved), `LiveApp` state, `TabPage`, `ChatTab`, the live list UI, open-channel dialog, `push_line` (message limit, repeat collapse), saving / restoring tabs |
-| `chat_main.rs` (child of app, in `src/app/`) | the chat window: title bar, tab strip (drag, lock, colours, empty tabs), splits, message box, completion, emote window, chatters, pop-out windows, hotkeys (`main_hotkeys`, `popup_hotkeys`), local commands (`local_command`), `MainActions` + `apply_main_actions` |
-| `settings_ui.rs` (child of app, in `src/app/`) | the Settings window, one fn per page (15 pages, chatterino7 layout) |
+| `app.rs` | `LiveApp` state, `ChatTab`, open-channel dialog, `push_line` (message limit, repeat collapse), saving / restoring tabs |
+| `settings.rs` (child of app, in `src/app/`) | `Settings` (everything saved) + `Default`, `TabPage`, `SavedPopup`, highlight / ignore rules, filters, custom commands |
+| `live_list.rs` (child of app, in `src/app/`) | the live list UI (`list_ui`, rows, menus), `RowAction` + `run_action`, Info window, `watch_items` / `watch_urls` |
+| `chat_main.rs` (child of app, in `src/app/`) | the chat window: title bar, tab strip (drag, lock, colours, empty tabs), splits, message box, chatters, pop-out windows, local commands (`local_command`), `MainActions` + `apply_main_actions` |
+| `chat_main/emote_ui.rs`, `chat_main/shortcuts.rs` (children of chat_main) | emote window, completion, emote carousel / hotkeys (`main_hotkeys`, `popup_hotkeys`) |
+| `settings_ui.rs` (child of app, in `src/app/`) | the Settings window, one fn per page (15 pages, chatterino7 layout); stays one file: its search reads its own text |
 | `features.rs` (child of app, in `src/app/`) | highlights/ignores matching, logging, sounds, toasts, image uploader, plugins glue, `moderate` and `mod_command` (threads) |
 | `style.rs` | theme palette, tab button, icons, `chat_lines` / `draw_line` (`ChatLook`, `LineAction`), #channel links, emote menu |
 | `chat.rs` | Twitch IRC (websocket), `ChatLine`, `Event`, `Cmd` |

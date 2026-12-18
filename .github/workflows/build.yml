@@ -12,12 +12,16 @@ on:
     tags: ["v*"]
   pull_request:
   workflow_dispatch:
+  # weekly dependency audit (the audit job); the other jobs skip scheduled runs
+  schedule:
+    - cron: "17 5 * * 1"
 
 permissions:
   contents: read
 
 jobs:
   format:
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -29,7 +33,41 @@ jobs:
       - name: Check formatting
         run: cargo fmt --check
 
+  # its own job and not in the release's `needs`: a lint on code only Linux compiles must
+  # never hold a release back
+  clippy:
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      # like the Linux build: without the sign-in window, which needs WebKitGTK
+      - name: Clippy
+        run: cargo clippy --all-targets --no-default-features -- -D warnings
+
+  # known security problems in the dependencies (RustSec advisories): on pushes to main and
+  # once a week, since new advisories appear without any change here
+  audit:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: cargo audit
+        run: |
+          cargo install cargo-audit --locked
+          cargo audit
+
   build:
+    if: github.event_name != 'schedule'
     strategy:
       fail-fast: false
       matrix:
@@ -179,6 +217,25 @@ jobs:
       # the checksum the app's updater checks a downloaded Yaperino.exe against
       - name: Checksum
         run: cd dist && sha256sum Yaperino.exe > Yaperino.exe.sha256
+
+      # The ed25519 signature the updater checks with the public key in src/update_key.txt:
+      # raw 64 bytes, hex, in Yaperino.exe.sig. The private key (PEM) is the repository secret
+      # YAPERINO_UPDATE_SIGNING_KEY; without it the release has no .sig and the app only
+      # offers the download page (see PUBLISHING.md > Update signing).
+      - name: Sign for the updater
+        env:
+          SIGNING_KEY: ${{ secrets.YAPERINO_UPDATE_SIGNING_KEY }}
+        run: |
+          if [ -z "$SIGNING_KEY" ]; then
+            echo "::warning::YAPERINO_UPDATE_SIGNING_KEY is not set: no Yaperino.exe.sig, the app won't update itself to this release"
+            exit 0
+          fi
+          KEY="$RUNNER_TEMP/update-key.pem"
+          (umask 077; printf '%s\n' "$SIGNING_KEY" > "$KEY")
+          openssl pkeyutl -sign -inkey "$KEY" -rawin -in dist/Yaperino.exe -out "$RUNNER_TEMP/sig.bin"
+          rm -f "$KEY"
+          od -An -tx1 -v "$RUNNER_TEMP/sig.bin" | tr -d ' \n' > dist/Yaperino.exe.sig
+          test "$(wc -c < dist/Yaperino.exe.sig)" -eq 128
 
       - uses: softprops/action-gh-release@v3
         with:

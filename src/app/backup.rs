@@ -111,13 +111,22 @@ mod tests {
 
     #[test]
     fn backups_leave_sign_ins_out_and_restores_keep_them() {
-        let mut mine = Settings::default();
-        mine.twitch_client_id = "my-client-id".into();
-        mine.current_twitch = "me".into();
-        mine.kick.token = "kick-secret".into();
-        mine.youtube.refresh_token = "yt-secret".into();
-        mine.deepl_key = "deepl-secret:fx".into();
-        mine.bold_names = !mine.bold_names;
+        let defaults = Settings::default();
+        let mine = Settings {
+            twitch_client_id: "my-client-id".into(),
+            current_twitch: "me".into(),
+            kick: crate::kick_auth::KickSaved {
+                token: "kick-secret".into(),
+                ..Default::default()
+            },
+            youtube: crate::youtube_auth::YouTubeSaved {
+                refresh_token: "yt-secret".into(),
+                ..Default::default()
+            },
+            deepl_key: "deepl-secret:fx".into(),
+            bold_names: !defaults.bold_names,
+            ..defaults
+        };
         let text = to_backup(&mine).unwrap();
         for secret in ["my-client-id", "kick-secret", "yt-secret", "deepl-secret"] {
             assert!(!text.contains(secret), "{secret} is in the backup");

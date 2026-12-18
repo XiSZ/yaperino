@@ -4,7 +4,7 @@
 //! and session. Settings > General > Links turns it off.
 
 use std::collections::HashMap;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 /// What a link shows.
@@ -14,9 +14,19 @@ pub struct Preview {
     pub description: String,
     /// A picture to show (the page's preview image, or the link itself for images).
     pub image: Option<String>,
-    /// The website (host name).
+    /// That picture, downloaded and checked in `fetch` (egui never loads it from the web).
+    pub picture: Option<Arc<[u8]>>,
+    /// The website (host name) the preview came from, after redirects.
     pub site: String,
 }
+
+/// Biggest picture downloaded for a preview, and its biggest width/height: a small file can
+/// still unpack into gigabytes of pixels.
+const MAX_PICTURE_BYTES: u64 = 1024 * 1024;
+const MAX_PICTURE_SIDE: u32 = 2048;
+/// Finished previews kept; older ones (and their decoded pictures) are dropped and load
+/// again if hovered, so a long session doesn't pile up megabytes per link.
+const MAX_CACHED: usize = 50;
 
 #[derive(Clone)]
 enum State {
@@ -25,30 +35,68 @@ enum State {
     Failed,
 }
 
-fn cache() -> &'static Mutex<HashMap<String, State>> {
-    static C: OnceLock<Mutex<HashMap<String, State>>> = OnceLock::new();
-    C.get_or_init(|| Mutex::new(HashMap::new()))
+#[derive(Default)]
+struct Cache {
+    map: HashMap<String, State>,
+    /// Finished links, oldest first.
+    finished: std::collections::VecDeque<String>,
+}
+
+impl Cache {
+    /// Stores a finished link; returns the picture uris of the previews it pushed out.
+    fn finish(&mut self, url: String, s: State) -> Vec<String> {
+        self.map.insert(url.clone(), s);
+        self.finished.push_back(url);
+        let mut gone = Vec::new();
+        while self.finished.len() > MAX_CACHED {
+            let Some(old) = self.finished.pop_front() else {
+                break;
+            };
+            if let Some(State::Done(p)) = self.map.remove(&old) {
+                gone.extend(p.image.as_deref().map(picture_uri));
+            }
+        }
+        gone
+    }
+}
+
+fn cache() -> &'static Mutex<Cache> {
+    static C: OnceLock<Mutex<Cache>> = OnceLock::new();
+    C.get_or_init(Mutex::default)
+}
+
+/// The egui uri of a preview picture: stable (egui caches by it) and hashed, because a '#'
+/// in the picture's address would read as an animation frame number.
+fn picture_uri(img: &str) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    img.hash(&mut h);
+    format!("bytes://link-preview/{:x}", h.finish())
 }
 
 /// A link's preview: Some(None) while it loads, None when there's none; the first call
 /// starts loading it.
 fn get(url: &str, ctx: &egui::Context) -> Option<Option<Preview>> {
     let mut c = cache().lock().ok()?;
-    match c.get(url) {
+    match c.map.get(url) {
         Some(State::Done(p)) => return Some(Some(p.clone())),
         Some(State::Loading) => return Some(None),
         Some(State::Failed) => return None,
         None => {}
     }
-    c.insert(url.to_string(), State::Loading);
+    c.map.insert(url.to_string(), State::Loading);
     let (u, ctx) = (url.to_string(), ctx.clone());
     std::thread::spawn(move || {
         let s = match fetch(&u) {
             Some(p) => State::Done(p),
             None => State::Failed,
         };
-        if let Ok(mut c) = cache().lock() {
-            c.insert(u, s);
+        let gone = cache()
+            .lock()
+            .map(|mut c| c.finish(u, s))
+            .unwrap_or_default();
+        for uri in gone {
+            ctx.forget_image(&uri);
         }
         ctx.request_repaint();
     });
@@ -61,9 +109,9 @@ pub fn ui(ui: &mut egui::Ui, url: &str) {
     let host = host_of(url);
     match get(url, ui.ctx()) {
         Some(Some(p)) => {
-            if let Some(img) = &p.image {
+            if let (Some(img), Some(bytes)) = (&p.image, &p.picture) {
                 ui.add(
-                    egui::Image::new(img.as_str())
+                    egui::Image::from_bytes(picture_uri(img), bytes.clone())
                         .max_size(egui::Vec2::new(320.0, 180.0))
                         .corner_radius(6),
                 );
@@ -74,7 +122,12 @@ pub fn ui(ui: &mut egui::Ui, url: &str) {
             if !p.description.is_empty() {
                 ui.label(egui::RichText::new(&p.description).small());
             }
-            ui.weak(if p.site.is_empty() { host } else { p.site });
+            // the host the click opens; a redirect elsewhere is said, never hidden
+            if p.site.is_empty() || p.site == host {
+                ui.weak(host);
+            } else {
+                ui.weak(format!("{host} (goes to {})", p.site));
+            }
         }
         Some(None) => {
             ui.horizontal(|ui| {
@@ -91,9 +144,11 @@ pub fn ui(ui: &mut egui::Ui, url: &str) {
 
 pub fn host_of(url: &str) -> String {
     let rest = url.split_once("://").map_or(url, |(_, r)| r);
-    rest.split(['/', '?', '#'])
-        .next()
-        .unwrap_or("")
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    // "https://twitch.tv@evil.com/" opens evil.com: what's before the last @ is a user name
+    authority
+        .rsplit_once('@')
+        .map_or(authority, |(_, h)| h)
         .trim_start_matches("www.")
         .to_string()
 }
@@ -130,20 +185,29 @@ fn is_public(url: &str) -> bool {
             || v.is_broadcast()
             || v.is_documentation()
             || o[0] == 0
-            || (o[0] == 100 && o[1] & 0xc0 == 64))
+            || (o[0] == 100 && o[1] & 0xc0 == 64)
+            || (o[0] == 192 && o[1] == 0 && o[2] == 0)
+            || (o[0] == 198 && o[1] & 0xfe == 18)
+            || o[0] >= 240)
     };
     let public = |ip: IpAddr| match ip {
         IpAddr::V4(v) => public_v4(v),
         IpAddr::V6(v) => {
-            let s0 = v.segments()[0];
-            match v.to_ipv4_mapped() {
-                Some(v4) => public_v4(v4),
-                None => {
-                    !(v.is_loopback()
-                        || v.is_unspecified()
-                        || s0 & 0xfe00 == 0xfc00
-                        || s0 & 0xffc0 == 0xfe80)
-                }
+            let s = v.segments();
+            let v4 = |hi: u16, lo: u16| std::net::Ipv4Addr::from((hi as u32) << 16 | lo as u32);
+            if let Some(m) = v.to_ipv4_mapped() {
+                public_v4(m)
+            } else if s[..6] == [0x64, 0xff9b, 0, 0, 0, 0] {
+                // NAT64 and 6to4 addresses carry an IPv4 address that gets reached
+                public_v4(v4(s[6], s[7]))
+            } else if s[0] == 0x2002 {
+                public_v4(v4(s[1], s[2]))
+            } else {
+                !(v.is_loopback()
+                    || v.is_unspecified()
+                    || s[0] & 0xfe00 == 0xfc00
+                    || s[0] & 0xffc0 == 0xfe80
+                    || s[0] & 0xffc0 == 0xfec0)
             }
         }
     };
@@ -157,18 +221,87 @@ fn is_public(url: &str) -> bool {
     any
 }
 
-/// Asks the website (a few seconds at most, the first 512 KB of a page).
+/// Asks the website (a few seconds at most, the first 512 KB of a page) and downloads the
+/// picture to show.
 fn fetch(url: &str) -> Option<Preview> {
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .timeout_global(Some(Duration::from_secs(6)))
-        // redirects are followed below, so each address is checked
+        // redirects are followed in `get_public`, so each address is checked
         .max_redirects(0)
         .http_status_as_error(false)
         .build()
         .into();
+    let (url, mut r) = get_public(&agent, url)?;
+    let url = url.as_str();
+    let kind = r
+        .headers()
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_lowercase();
+    if kind.starts_with("image/") {
+        return Some(Preview {
+            image: Some(url.to_string()),
+            picture: Some(picture(&mut r)?),
+            site: host_of(url),
+            ..Preview::default()
+        });
+    }
+    if !kind.contains("html") {
+        return None;
+    }
+    let html = r
+        .body_mut()
+        .with_config()
+        .limit(512 * 1024)
+        .read_to_string()
+        .ok()?;
+    let mut p = from_html(&html, url);
+    // the page's picture is downloaded here with the same checks, never by egui's own web
+    // loader (which follows redirects anywhere and has no size limit)
+    p.picture = p.image.as_deref().and_then(|i| {
+        let (_, mut r) = get_public(&agent, i)?;
+        r.headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|k| k.to_ascii_lowercase().starts_with("image/"))
+            .then(|| picture(&mut r))?
+    });
+    if p.picture.is_none() {
+        p.image = None;
+    }
+    (!p.title.is_empty() || p.image.is_some()).then_some(p)
+}
+
+/// A picture's bytes: at most `MAX_PICTURE_BYTES`, and only a format the image crate reads,
+/// no wider or taller than `MAX_PICTURE_SIDE`.
+fn picture(r: &mut ureq::http::Response<ureq::Body>) -> Option<Arc<[u8]>> {
+    let bytes = r
+        .body_mut()
+        .with_config()
+        .limit(MAX_PICTURE_BYTES)
+        .read_to_vec()
+        .ok()?;
+    picture_ok(&bytes).then(|| bytes.into())
+}
+
+fn picture_ok(bytes: &[u8]) -> bool {
+    image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()
+        .and_then(|r| r.into_dimensions().ok())
+        .is_some_and(|(w, h)| w <= MAX_PICTURE_SIDE && h <= MAX_PICTURE_SIDE)
+}
+
+/// GET `url`, following up to 5 redirects with every address checked by `is_public`: the
+/// final address and its successful response.
+fn get_public(
+    agent: &ureq::Agent,
+    url: &str,
+) -> Option<(String, ureq::http::Response<ureq::Body>)> {
     let mut url = url.to_string();
     let mut hops = 0;
-    let mut r = loop {
+    let r = loop {
         if !is_public(&url) {
             return None;
         }
@@ -191,39 +324,7 @@ fn fetch(url: &str) -> Option<Preview> {
         }
         url = absolute(to, &url);
     };
-    if !r.status().is_success() {
-        return None;
-    }
-    let url = url.as_str();
-    let kind = r
-        .headers()
-        .get("content-type")
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("")
-        .to_lowercase();
-    if kind.starts_with("image/") {
-        return Some(Preview {
-            title: String::new(),
-            description: String::new(),
-            image: Some(url.to_string()),
-            site: host_of(url),
-        });
-    }
-    if !kind.contains("html") {
-        return None;
-    }
-    let html = r
-        .body_mut()
-        .with_config()
-        .limit(512 * 1024)
-        .read_to_string()
-        .ok()?;
-    let mut p = from_html(&html, url);
-    // the page's picture is loaded too: the same rule.
-    // shortcut: egui's image loader then follows the picture's redirects without this
-    // check (a GET for a picture, nothing read back); load it through fetch if that matters.
-    p.image = p.image.filter(|i| is_public(i));
-    (!p.title.is_empty() || p.image.is_some()).then_some(p)
+    r.status().is_success().then_some((url, r))
 }
 
 /// The page's Open Graph / Twitter card tags, else its <title>.
@@ -267,9 +368,9 @@ pub fn from_html(html: &str, url: &str) -> Preview {
             220,
         ),
         image,
-        site: pick(&["og:site_name"])
-            .map(|s| clean(&s, 60))
-            .unwrap_or_else(|| host_of(url)),
+        picture: None,
+        // the real host, never og:site_name: a page can name itself anything
+        site: host_of(url),
     }
 }
 
@@ -381,11 +482,76 @@ mod tests {
             "http://[fd00::1]/",
             "http://[::ffff:192.168.0.1]/",
             "http://[::ffff:100.64.0.1]/",
+            "http://[fec0::1]/",
+            "http://[64:ff9b::192.168.0.1]/",
+            "http://[64:ff9b::a9fe:a9fe]/",
+            "http://[2002:c0a8:0001::1]/",
+            "http://[2002:7f00:1::]/",
+            "http://192.0.0.8/",
+            "http://198.18.0.1/",
+            "http://198.19.255.1/",
+            "http://240.0.0.1/",
+            "http://255.255.255.255/",
         ] {
             assert!(!is_public(url), "{url}");
         }
         assert!(is_public("https://8.8.8.8/"));
         assert!(is_public("http://[2606:4700:4700::1111]/"));
+        assert!(is_public("http://[64:ff9b::8.8.8.8]/"));
+        assert!(is_public("http://[2002:0808:0808::1]/"));
+        assert!(is_public("http://198.20.0.1/"));
+    }
+
+    #[test]
+    fn the_real_host_is_shown() {
+        assert_eq!(host_of("https://twitch.tv@evil.com/x"), "evil.com");
+        assert_eq!(host_of("https://a@b@www.evil.com?q=@x"), "evil.com");
+        assert_eq!(
+            link_of("https://twitch.tv@evil.com/"),
+            Some("https://twitch.tv@evil.com/".into())
+        );
+        let p = from_html(
+            r#"<meta property="og:site_name" content="Twitch">"#,
+            "https://evil.com/",
+        );
+        assert_eq!(p.site, "evil.com");
+    }
+
+    #[test]
+    fn old_previews_are_dropped_with_their_pictures() {
+        let mut c = Cache::default();
+        let done = |i: usize| {
+            State::Done(Preview {
+                image: Some(format!("https://x.org/{i}.png")),
+                ..Preview::default()
+            })
+        };
+        assert!(c.finish("https://x.org/0".into(), done(0)).is_empty());
+        assert!(c.finish("https://x.org/f".into(), State::Failed).is_empty());
+        for i in 1..MAX_CACHED - 1 {
+            assert!(c.finish(format!("https://x.org/{i}"), done(i)).is_empty());
+        }
+        assert_eq!(c.map.len(), MAX_CACHED);
+        let gone = c.finish("https://x.org/new".into(), done(99));
+        assert_eq!(gone, vec![picture_uri("https://x.org/0.png")]);
+        assert!(!c.map.contains_key("https://x.org/0"));
+        // a failed link takes no picture with it
+        assert!(c.finish("https://x.org/new2".into(), done(98)).is_empty());
+        assert_eq!(c.map.len(), MAX_CACHED);
+    }
+
+    #[test]
+    fn only_small_real_pictures_are_kept() {
+        let png = |w: u32, h: u32| {
+            let mut v = Vec::new();
+            image::RgbaImage::new(w, h)
+                .write_to(&mut std::io::Cursor::new(&mut v), image::ImageFormat::Png)
+                .unwrap();
+            v
+        };
+        assert!(picture_ok(&png(16, 16)));
+        assert!(!picture_ok(&png(2049, 1)));
+        assert!(!picture_ok(b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>"));
     }
 
     #[test]
@@ -435,7 +601,7 @@ mod tests {
         assert_eq!(p.title, "A & B");
         assert_eq!(p.description, "Plain description");
         assert_eq!(p.image.as_deref(), Some("https://example.com/img/card.png"));
-        assert_eq!(p.site, "Example");
+        assert_eq!(p.site, "example.com");
         let plain = from_html("<title>\n  Just a title </title>", "https://x.org");
         assert_eq!((plain.title.as_str(), plain.image), ("Just a title", None));
         assert_eq!(plain.site, "x.org");

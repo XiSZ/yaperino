@@ -83,6 +83,7 @@ fn safe_name(s: &str) -> String {
 // ------------------------------------------------------------- notifications
 
 /// The app id Windows shows notifications under (with the logo and the name Yaperino).
+#[cfg_attr(not(windows), allow(dead_code))] // only the Windows notifications use it
 pub const APP_USER_MODEL_ID: &str = "Yaperino";
 
 /// Registers Yaperino's name and logo for Windows notifications (HKCU, no admin) and
