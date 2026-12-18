@@ -53,11 +53,14 @@ def changes(older, tag):
 
 
 def changelog(releases):
+    """The whole changelog, and the newest release's items for the home page."""
     parts = []
+    latest = ""
     for i, r in enumerate(releases):
         tag = r["tag_name"]
         older = releases[i + 1]["tag_name"] if i + 1 < len(releases) else None
         items = "".join(f"<li>{html.escape(t)}</li>" for t in changes(older, tag))
+        latest = latest or items
         assets = "".join(
             f'<a href="{html.escape(a["browser_download_url"])}">{html.escape(a["name"])}</a>'
             for a in r.get("assets", [])
@@ -71,22 +74,25 @@ def changelog(releases):
             + f'    <div class="assets">{assets}</div>' + NL
             + "  </article>"
         )
-    return NL.join(parts)
+    return NL.join(parts), latest
 
 
 def main():
     releases = [r for r in api("/releases?per_page=100") if not r["draft"] and not r["prerelease"]]
     if releases:
+        log, latest = changelog(releases)
         values = {
             "{{VERSION}}": releases[0]["tag_name"],
             "{{RELEASE_DATE}}": nice_date(releases[0]["published_at"]),
-            "{{CHANGELOG}}": changelog(releases),
+            "{{CHANGELOG}}": log,
+            "{{LATEST_NOTES}}": latest,
         }
     else:
         values = {
             "{{VERSION}}": "latest version",
             "{{RELEASE_DATE}}": "",
             "{{CHANGELOG}}": "  <p>No releases yet.</p>",
+            "{{LATEST_NOTES}}": "<li>No releases yet.</li>",
         }
 
     if os.path.isdir(OUT):
