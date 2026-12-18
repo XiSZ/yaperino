@@ -59,7 +59,7 @@ pub struct Settings {
     pub extra: Vec<String>,
     /// Which Twitch account to use for follows and sending messages.
     pub account: AccountMode,
-    /// Older single sign-in (moved into 	witch_accounts on start).
+    /// Older single sign-in (moved into `twitch_accounts` on start).
     pub device: SavedDevice,
     /// This app's own Twitch accounts (Chatterino/Moltorino-style account list) and the current one.
     pub twitch_accounts: Vec<SavedDevice>,
@@ -89,8 +89,10 @@ pub struct Settings {
     pub open_tabs: Vec<(String, String)>,
     pub streamlink: crate::streamlink::StreamlinkSettings,
     /// This app's own YouTube (Google) sign-in.
+    #[serde(with = "crate::secret::youtube")]
     pub youtube: crate::youtube_auth::YouTubeSaved,
     /// This app's own Kick sign-in (the person's Kick app).
+    #[serde(with = "crate::secret::kick")]
     pub kick: crate::kick_auth::KickSaved,
     /// Emotes (Settings > Emotes), like Chatterino's emote settings.
     pub emote_scale: f32,
@@ -170,6 +172,7 @@ pub struct Settings {
     /// tabs whose new messages are translated as they arrive.
     pub translate_to: String,
     pub translate_provider: String,
+    #[serde(with = "crate::secret")]
     pub deepl_key: String,
     pub auto_translate: Vec<String>,
     /// The message length counter and the live dot on tabs.
@@ -390,8 +393,11 @@ impl Default for Settings {
     }
 }
 
+/// Tab completion cycling: matches (word, picture url), position, last inserted word.
+type TabCycle = (Vec<(String, Option<String>)>, usize, String);
+
 struct ChatTab {
-    /// The tab's key: a Twitch login, or kick:slug / youtube:@handle / 	iktok:user.
+    /// The tab's key: a Twitch login, or kick:slug / youtube:@handle / tiktok:user.
     login: String,
     display: String,
     lines: VecDeque<ChatLine>,
@@ -411,7 +417,7 @@ struct ChatTab {
     /// inserted word).
     ac_sel: usize,
     ac_dismissed: Option<String>,
-    tab_cycle: Option<(Vec<(String, Option<String>)>, usize, String)>,
+    tab_cycle: Option<TabCycle>,
     /// Spellcheck: the misspelled word right-clicked in the message box (where, the word,
     /// suggestions).
     spell_menu: Option<(std::ops::Range<usize>, String, Vec<String>)>,
@@ -3106,9 +3112,9 @@ impl LiveApp {
                                 open = Some((s.group.clone(), s.display_name.clone()));
                             }
                         }
-                        let resp = resp.on_hover_text(format!(
-                            "Double-click or Enter: open chat tab\nCtrl+click: pick several, Shift+click: pick a range; then Enter, double-click or right-click opens them all\nRight-click: Info, browser, player, Streamlink, sorting, favourites"
-                        ));
+                        let resp = resp.on_hover_text(
+                            "Double-click or Enter: open chat tab\nCtrl+click: pick several, Shift+click: pick a range; then Enter, double-click or right-click opens them all\nRight-click: Info, browser, player, Streamlink, sorting, favourites",
+                        );
                         let target = Target {
                             group: s.group.clone(),
                             login: s.login.clone(),
@@ -3216,6 +3222,8 @@ impl LiveApp {
                 browser::open_url(&watch_urls(p, &n).0)
             }
             RowAction::OpenUrl(u) => browser::open_url(&u),
+            // the user's own scheme from Settings (open_url only takes http/https)
+            RowAction::OpenCustom(u) => browser::open_path(&u),
             RowAction::Copy(l) => self.ctx.copy_text(l),
             RowAction::Sort(m) => self.set_sort(m),
             RowAction::FavFirst(on) => {
@@ -3508,15 +3516,13 @@ impl LiveApp {
             ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(Pos2::new(20.0, 20.0)));
             ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(Vec2::new(1570.0, 950.0)));
         }
-        if shot.frames == 60 {
-            if std::env::var("LIVE_STREAMS_DEBUG_SIZE").is_ok() {
-                let (r, ppp) = (ctx.content_rect(), ctx.pixels_per_point());
-                eprintln!(
-                    "[size] content {:?} ppp {ppp} native {:?}",
-                    r,
-                    ctx.input(|i| i.viewport().inner_rect)
-                );
-            }
+        if shot.frames == 60 && std::env::var("LIVE_STREAMS_DEBUG_SIZE").is_ok() {
+            let (r, ppp) = (ctx.content_rect(), ctx.pixels_per_point());
+            eprintln!(
+                "[size] content {:?} ppp {ppp} native {:?}",
+                r,
+                ctx.input(|i| i.viewport().inner_rect)
+            );
         }
         if shot.frames >= at && !shot.requested {
             shot.requested = true;
@@ -3642,6 +3648,7 @@ enum RowAction {
     Info(String),
     Browser(String),
     OpenUrl(String),
+    OpenCustom(String),
     /// Streamlink on one platform: (platform, channel there, group).
     StreamlinkOn(Platform, String, String),
     Copy(String),

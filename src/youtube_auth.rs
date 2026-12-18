@@ -36,7 +36,8 @@ pub struct YouTubeSaved {
 
 impl YouTubeSaved {
     pub fn signed_in(&self) -> bool {
-        !self.refresh_token.is_empty() || self.session.get("SAPISID").is_some()
+        (!self.refresh_token.is_empty() && crate::secret::is_usable(&self.refresh_token))
+            || self.session.get("SAPISID").is_some()
     }
 }
 
@@ -295,7 +296,10 @@ pub fn wait_for_code(listener: TcpListener, state: &str) -> Result<String, Strin
                     })
                 };
                 let (code, got_state, error) = (param("code"), param("state"), param("error"));
-                let ok = code.is_some() && got_state.as_deref() == Some(state);
+                // Only an answer carrying our state may end the sign-in: the port is fixed for
+                // Kick, so any web page could otherwise send a request here and abort it.
+                let ours = got_state.as_deref() == Some(state);
+                let ok = ours && code.is_some();
                 let page = if ok {
                     "Signed in. You can close this tab and go back to Live Streams."
                 } else {
@@ -305,16 +309,15 @@ pub fn wait_for_code(listener: TcpListener, state: &str) -> Result<String, Strin
                     sock,
                     "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nConnection: close\r\n\r\n<html><body style=\"font-family:sans-serif\"><h3>{page}</h3></body></html>"
                 );
-                if let Some(e) = error {
-                    return Err(format!("Google: {e}"));
+                if ours {
+                    if let Some(e) = error {
+                        return Err(format!("Google: {e}"));
+                    }
+                    if ok {
+                        return Ok(code.unwrap_or_default());
+                    }
                 }
-                if ok {
-                    return Ok(code.unwrap_or_default());
-                }
-                if code.is_some() {
-                    return Err("The sign-in answer did not match (state)".into());
-                }
-                // something else (favicon...): keep waiting
+                // wrong or missing state, favicon...: keep waiting until the timeout
             }
             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                 std::thread::sleep(Duration::from_millis(100))
@@ -331,8 +334,13 @@ fn url_decode(s: &str) -> String {
     let mut i = 0;
     while i < b.len() {
         match b[i] {
-            b'%' if i + 2 < b.len() => {
-                if let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16) {
+            // bytes, not &str: a non-ASCII char after '%' must not split it (panic)
+            b'%' if i + 3 <= b.len() => {
+                if let Some(v) = std::str::from_utf8(&b[i + 1..i + 3])
+                    .ok()
+                    .filter(|h| h.bytes().all(|c| c.is_ascii_hexdigit()))
+                    .and_then(|h| u8::from_str_radix(h, 16).ok())
+                {
                     out.push(v);
                     i += 3;
                     continue;
@@ -412,6 +420,13 @@ pub fn sign_in(
 
 /// A fresh access token from this app's own refresh token.
 pub fn access_token(saved: &YouTubeSaved) -> Result<String, String> {
+    if !crate::secret::is_usable(&saved.refresh_token)
+        || !crate::secret::is_usable(&saved.client_secret)
+    {
+        return Err(
+            "This YouTube sign-in was saved by another Windows user or PC; sign in again".into(),
+        );
+    }
     let v = token_request(&[
         ("client_id", &saved.client_id),
         ("client_secret", &saved.client_secret),
@@ -563,5 +578,34 @@ mod tests {
         let _ = s.read_to_string(&mut resp);
         assert_eq!(h.join().unwrap().unwrap(), "4/0Axyz");
         assert!(resp.contains("Signed in"));
+    }
+
+    /// A request with a wrong state (any web page can send one) gets an error page but does
+    /// not end the sign-in; the real answer after it still counts.
+    #[test]
+    fn loopback_ignores_wrong_state() {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let h = std::thread::spawn(move || wait_for_code(l, "abc"));
+        let ask = |q: &str| {
+            let mut s = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+            write!(s, "GET /?{q} HTTP/1.1\r\nHost: x\r\n\r\n").unwrap();
+            let mut resp = String::new();
+            let _ = s.read_to_string(&mut resp);
+            resp
+        };
+        assert!(ask("state=evil&code=x").contains("did not finish"));
+        assert!(ask("state=evil&error=access_denied").contains("did not finish"));
+        assert!(ask("state=abc&code=good").contains("Signed in"));
+        assert_eq!(h.join().unwrap().unwrap(), "good");
+    }
+
+    #[test]
+    fn url_decode_bytes() {
+        assert_eq!(url_decode("%41"), "A"); // trailing escape
+        assert_eq!(url_decode("a%41b+c"), "aAb c");
+        assert_eq!(url_decode("%€x"), "%€x"); // no panic on a split char
+        assert_eq!(url_decode("100%"), "100%");
+        assert_eq!(url_decode("%+1"), "% 1"); // "+1" is not a hex escape
     }
 }

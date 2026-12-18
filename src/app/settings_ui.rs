@@ -1309,7 +1309,7 @@ impl LiveApp {
             );
             let (tx, ctx) = (self.side_tx.clone(), self.ctx.clone());
             std::thread::spawn(move || {
-                let r = crate::kick_auth::sign_in(&id, &secret, |url| browser::open_url(url));
+                let r = crate::kick_auth::sign_in(&id, &secret, browser::open_url);
                 let _ = tx.send(SideMsg::KickSignedIn(r));
                 ctx.request_repaint();
             });
@@ -1359,7 +1359,7 @@ impl LiveApp {
             );
             let (tx, ctx) = (self.side_tx.clone(), self.ctx.clone());
             std::thread::spawn(move || {
-                let r = crate::youtube_auth::sign_in(&id, &secret, |url| browser::open_url(url));
+                let r = crate::youtube_auth::sign_in(&id, &secret, browser::open_url);
                 let _ = tx.send(SideMsg::YouTubeSignedIn(r));
                 ctx.request_repaint();
             });
@@ -2697,7 +2697,7 @@ impl LiveApp {
             let shown = dir.display().to_string();
             if ui.link(&shown).clicked() {
                 let _ = std::fs::create_dir_all(&dir);
-                browser::open_url(&shown);
+                browser::open_path(&shown);
             }
             ui.label(". They are saved as plain text files per channel and day, with the time of each message.");
         });
@@ -2842,7 +2842,7 @@ impl LiveApp {
                         .clicked()
                     {
                         let _ = std::fs::create_dir_all(&dir);
-                        browser::open_url(&shown);
+                        browser::open_path(&shown);
                     }
                     ui.label(". Each one is a new directory with info.json and init.lua.");
                 });
@@ -3135,7 +3135,11 @@ fn link_line(ui: &mut egui::Ui, before: &str, link: &str, target: &str, after: &
         ui.spacing_mut().item_spacing.x = 0.0;
         ui.label(before);
         if ui.link(link).on_hover_text(target).clicked() {
-            crate::browser::open_url(target);
+            if crate::browser::is_web_url(target) {
+                crate::browser::open_url(target);
+            } else {
+                crate::browser::open_path(target);
+            }
         }
         ui.label(after);
     });
@@ -3419,7 +3423,7 @@ impl LiveApp {
                 if ui.button("Open the backups folder").clicked() {
                     let dir = super::backup::backup_dir();
                     let _ = std::fs::create_dir_all(&dir);
-                    crate::browser::open_url(&dir.display().to_string());
+                    crate::browser::open_path(&dir.display().to_string());
                 }
             });
             if !message.is_empty() {

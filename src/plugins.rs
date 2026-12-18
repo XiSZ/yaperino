@@ -16,8 +16,11 @@
 //! - with "FilesystemRead" / "FilesystemWrite": io.open / io.lines inside the plugin's
 //!   own data folder only.
 
-use mlua::{chunk::ChunkMode, Function, Lua, LuaOptions, RegistryKey, StdLib, Table, Value};
-use std::cell::RefCell;
+use mlua::{
+    chunk::ChunkMode, Function, HookTriggers, Lua, LuaOptions, RegistryKey, StdLib, Table, Value,
+    VmState,
+};
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -147,7 +150,25 @@ struct Loaded {
     /// c2.HTTPRequest: request id -> (on_success, on_error, finally), and finished requests.
     pending: Rc<RefCell<HashMap<u64, [Option<RegistryKey>; 3]>>>,
     http_rx: Receiver<HttpDone>,
+    /// When the plugin code that is running now must have returned (see RUN_LIMIT).
+    deadline: Rc<Cell<Instant>>,
 }
+
+impl Loaded {
+    /// Before each call into the plugin: it gets RUN_LIMIT from now.
+    fn arm(&self) {
+        self.deadline.set(Instant::now() + RUN_LIMIT);
+    }
+}
+
+/// Plugins run on the UI thread: a call that takes longer is stopped with an error, so a
+/// stuck plugin (an endless loop) can't freeze the app.
+const RUN_LIMIT: Duration = Duration::from_millis(100);
+const TOO_LONG: &str = "plugin took too long (over 100 ms) and was stopped";
+/// The most memory one plugin's Lua may use.
+const MEMORY_LIMIT: usize = 64 << 20;
+/// HTTP requests one plugin may have running at once; more fail with an error callback.
+const MAX_HTTP: usize = 8;
 
 /// A finished HTTP request of a plugin.
 struct HttpDone {
@@ -251,6 +272,18 @@ do
   _G.load = function(chunk, name, _, ...) return load(chunk, name, "t", ...) end
   dofile = nil; loadfile = nil
 end
+-- the time limit's error must not be caught by the plugin, or a loop around pcall runs on
+do
+  local expired, pcall, xpcall, resume = c2.__expired, pcall, xpcall, coroutine.resume
+  c2.__expired = nil
+  local function check(ok, ...)
+    if not ok and expired() then error("plugin took too long", 0) end
+    return ok, ...
+  end
+  _G.pcall = function(...) return check(pcall(...)) end
+  _G.xpcall = function(...) return check(xpcall(...)) end
+  coroutine.resume = function(...) return check(resume(...)) end
+end
 "#;
 
 const PRELUDE_IO: &str = r#"
@@ -336,6 +369,22 @@ impl Plugins {
             libs |= StdLib::IO;
         }
         let lua = Lua::new_with(libs, LuaOptions::default()).map_err(|e| e.to_string())?;
+        lua.set_memory_limit(MEMORY_LIMIT)
+            .map_err(|e| e.to_string())?;
+        let deadline = Rc::new(Cell::new(Instant::now() + RUN_LIMIT));
+        let d = deadline.clone();
+        // global: also covers coroutines; once over time it keeps failing until Lua returns
+        lua.set_global_hook(
+            HookTriggers::new().every_nth_instruction(1000),
+            move |_, _| {
+                if Instant::now() > d.get() {
+                    Err(mlua::Error::runtime(TOO_LONG))
+                } else {
+                    Ok(VmState::Continue)
+                }
+            },
+        )
+        .map_err(|e| e.to_string())?;
         let commands: Rc<RefCell<HashMap<String, RegistryKey>>> = Rc::default();
         let out: Rc<RefCell<Vec<Out>>> = Rc::default();
         let log: Rc<RefCell<Vec<String>>> = Rc::default();
@@ -437,8 +486,21 @@ impl Plugins {
                             *n += 1;
                             *n
                         };
+                        let busy = p.borrow().len() >= MAX_HTTP;
                         p.borrow_mut()
                             .insert(id, [key("success")?, key("error")?, key("fin")?]);
+                        if busy {
+                            // its on_error runs on the next frame, as for any failed request
+                            let _ = tx.send(HttpDone {
+                                id,
+                                status: 0,
+                                body: String::new(),
+                                error: Some(format!(
+                                    "too many requests at once (at most {MAX_HTTP})"
+                                )),
+                            });
+                            return Ok(());
+                        }
                         let tx = tx.clone();
                         std::thread::spawn(move || {
                             let agent: ureq::Agent = ureq::Agent::config_builder()
@@ -498,6 +560,11 @@ impl Plugins {
                     }
                 })?,
             )?;
+            let d = deadline.clone();
+            c2.set(
+                "__expired",
+                lua.create_function(move |_, ()| Ok(Instant::now() > d.get()))?,
+            )?;
             lua.globals().set("c2", c2)?;
             lua.load(PRELUDE_BASE).exec()?;
             lua.load(if has(info, "Network") {
@@ -528,6 +595,7 @@ impl Plugins {
                         timers,
                         pending,
                         http_rx,
+                        deadline,
                     },
                 );
                 Ok(())
@@ -553,6 +621,7 @@ impl Plugins {
                 d.into_iter().map(|(_, k)| k).collect()
             };
             for k in due {
+                l.arm();
                 if let Ok(f) = l.lua.registry_value::<Function>(&k) {
                     if let Err(e) = f.call::<()>(()) {
                         self.log.push(format!("[{id}] c2.later: {e}"));
@@ -568,6 +637,7 @@ impl Plugins {
                 let ok = d.error.is_none() && (200..300).contains(&d.status);
                 let which = if ok { success } else { error };
                 if let Some(k) = which {
+                    l.arm();
                     let r = l
                         .lua
                         .registry_value::<Function>(&k)
@@ -577,6 +647,7 @@ impl Plugins {
                     }
                 }
                 if let Some(k) = fin {
+                    l.arm();
                     if let Err(e) = l
                         .lua
                         .registry_value::<Function>(&k)
@@ -603,6 +674,7 @@ impl Plugins {
                 .get(&first)
                 .and_then(|k| l.lua.registry_value(k).ok());
             let Some(f) = f else { continue };
+            l.arm();
             let call = || -> mlua::Result<()> {
                 let ctx = l.lua.create_table()?;
                 ctx.set("words", l.lua.create_sequence_from(words.clone())?)?;
@@ -694,6 +766,56 @@ mod tests {
         assert!(!dir.join("escape.txt").exists());
         let out = p.poll();
         assert_eq!(out, vec![Out::System("chan".into(), "later ran".into())]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn endless_plugins_are_stopped() {
+        let dir =
+            std::env::temp_dir().join(format!("yaperino-plugin-test3-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("info.json"), r#"{"name":"Loop"}"#).unwrap();
+        let info = read_info(&dir);
+        let mut p = Plugins::default();
+
+        // an endless init.lua: load fails instead of hanging
+        std::fs::write(dir.join("init.lua"), "while true do end").unwrap();
+        let t = Instant::now();
+        let e = p.load(&info).unwrap_err();
+        assert!(t.elapsed() < Duration::from_secs(2), "{:?}", t.elapsed());
+        assert!(e.contains("too long"), "{e}");
+
+        // a command looping around pcall (and a coroutine) is stopped too, and later calls work
+        std::fs::write(
+            dir.join("init.lua"),
+            r#"
+            c2.register_command("/spin", function()
+                while true do pcall(function() while true do end end) end
+            end)
+            c2.register_command("/co", function()
+                while true do coroutine.resume(coroutine.create(function() while true do end end)) end
+            end)
+            c2.register_command("/ok", function(ctx) ctx.channel:add_system_message("fine") end)
+            "#,
+        )
+        .unwrap();
+        p.load(&info).unwrap();
+        for cmd in ["/spin", "/co"] {
+            let t = Instant::now();
+            let out = p.run_command(cmd, "chan").unwrap();
+            assert!(
+                t.elapsed() < Duration::from_secs(2),
+                "{cmd}: {:?}",
+                t.elapsed()
+            );
+            assert!(
+                matches!(&out[..], [Out::System(_, m)] if m.contains("too long")),
+                "{out:?}"
+            );
+        }
+        let out = p.run_command("/ok", "chan").unwrap();
+        assert_eq!(out, vec![Out::System("chan".into(), "fine".into())]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

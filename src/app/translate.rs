@@ -458,7 +458,10 @@ impl LiveApp {
             return;
         }
         let provider = self.settings.translate_provider.clone();
-        let key = self.settings.deepl_key.clone();
+        // a saved key that couldn't be decrypted is never sent
+        let key = Some(self.settings.deepl_key.clone())
+            .filter(|k| crate::secret::is_usable(k))
+            .unwrap_or_default();
         let ctx = self.ctx.clone();
         std::thread::spawn(move || {
             let r = translate(&req.text, &req.target, &provider, &key);

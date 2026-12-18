@@ -1,6 +1,7 @@
 //! Updates: asks GitHub now and then for the latest release and offers it in a bar. In the
 //! installed copy on Windows, "Update" downloads `Yaperino.exe`, checks it against the
-//! release's `Yaperino.exe.sha256`, puts it in place of the running program (Windows lets
+//! release's `Yaperino.exe.sha256` and its ed25519 signature `Yaperino.exe.sig` (made with
+//! the owner's private key, see PUBLISHING.md > Update signing), puts it in place of the running program (Windows lets
 //! a running exe be renamed, not overwritten) and restarts. Elsewhere (macOS, Linux, a copy
 //! that isn't installed) the bar only opens the download page.
 
@@ -9,6 +10,9 @@ use std::time::{Duration, Instant};
 
 pub const LATEST: &str = "https://api.github.com/repos/XiSZ/yaperino/releases/latest";
 const CHECK_EVERY: Duration = Duration::from_secs(6 * 3600);
+/// The public half of the key releases are signed with (hex), or `UNSET`: then nothing
+/// installs by itself. A checksum from the same release can't prove who made the exe.
+const UPDATE_KEY: &str = include_str!("update_key.txt");
 
 #[derive(Clone, Default, Debug, PartialEq)]
 pub struct Release {
@@ -17,6 +21,8 @@ pub struct Release {
     pub page: String,
     pub exe: String,
     pub sha256: String,
+    /// `Yaperino.exe.sig`: the hex ed25519 signature over the exe.
+    pub sig: String,
 }
 
 #[derive(Clone, Default, Debug)]
@@ -145,12 +151,23 @@ impl Updater {
                     }
                     _ => {
                         ui.label(format!("Yaperino {} is out.", r.version));
-                        if can_install() {
+                        if can_install() && signed_release(&r) {
                             if ui.button("Update and restart").clicked() {
                                 self.install(&ctx, r.clone());
                             }
-                        } else if ui.button("Download").clicked() {
-                            crate::browser::open_url(&r.page);
+                        } else {
+                            let b = ui.button("Download");
+                            let b = if can_install() {
+                                b.on_hover_text(
+                                    "This release isn't signed with Yaperino's update key, \
+                                     so it isn't installed by itself: download it from the page.",
+                                )
+                            } else {
+                                b
+                            };
+                            if b.clicked() {
+                                crate::browser::open_url(&r.page);
+                            }
                         }
                         if ui.link("What's new").clicked() {
                             crate::browser::open_url(&r.page);
@@ -223,10 +240,27 @@ fn release_of(v: &serde_json::Value) -> Option<Release> {
             .to_string(),
         exe: asset("Yaperino.exe"),
         sha256: asset("Yaperino.exe.sha256"),
+        sig: asset("Yaperino.exe.sig"),
     })
 }
 
+/// Only GitHub's own https hosts: the release's download links come from the GitHub API, so
+/// anything else means a tampered or broken answer.
+fn trusted_url(url: &str) -> bool {
+    let Some(rest) = url.strip_prefix("https://") else {
+        return false;
+    };
+    let host = rest.split(['/', '?', '#']).next().unwrap_or("");
+    // no user info, port or backslash tricks: plain host names only
+    host.chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-')
+        && (host == "github.com" || host.ends_with(".githubusercontent.com"))
+}
+
 fn download(url: &str, limit: u64) -> Result<Vec<u8>, String> {
+    if !trusted_url(url) {
+        return Err(format!("not a GitHub download: {url}"));
+    }
     agent()
         .get(url)
         .call()
@@ -255,23 +289,70 @@ fn swap(r: &Release) -> Result<std::path::PathBuf, String> {
     if r.exe.is_empty() || r.sha256.is_empty() {
         return Err("the release has no Yaperino.exe with a checksum".into());
     }
+    if !signed_release(r) {
+        return Err("the release isn't signed with Yaperino's update key: not installed".into());
+    }
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let bytes = download(&r.exe, 200 * 1024 * 1024)?;
     let sum = download(&r.sha256, 4096)?;
     if !matches_checksum(&bytes, &String::from_utf8_lossy(&sum)) {
         return Err("the download doesn't match its checksum".into());
     }
+    let sig = download(&r.sig, 4096)?;
+    verify_signature(&bytes, &String::from_utf8_lossy(&sig), UPDATE_KEY)?;
+    swap_files(&exe, &bytes, |a, b| std::fs::rename(a, b))
+}
+
+/// Can this release install by itself: it has a signature and this build has a key?
+fn signed_release(r: &Release) -> bool {
+    !r.sig.is_empty() && public_key(UPDATE_KEY).is_some()
+}
+
+/// Hex text (whitespace around it ignored) as exactly `N` bytes.
+fn hex_bytes<const N: usize>(text: &str) -> Option<[u8; N]> {
+    let t = text.trim().as_bytes();
+    // from_str_radix alone would also take a "+" sign
+    if t.len() != N * 2 || !t.iter().all(u8::is_ascii_hexdigit) {
+        return None;
+    }
+    let mut out = [0u8; N];
+    for (o, pair) in out.iter_mut().zip(t.chunks(2)) {
+        *o = u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok()?;
+    }
+    Some(out)
+}
+
+/// The embedded key; `None` for the `UNSET` placeholder or anything that isn't a key.
+fn public_key(text: &str) -> Option<ed25519_dalek::VerifyingKey> {
+    ed25519_dalek::VerifyingKey::from_bytes(&hex_bytes::<32>(text)?).ok()
+}
+
+/// Is `sig_file` (hex, 64 bytes) `key`'s ed25519 signature over exactly `bytes`?
+fn verify_signature(bytes: &[u8], sig_file: &str, key: &str) -> Result<(), String> {
+    let key = public_key(key).ok_or("this build has no update key: not installed")?;
+    let sig = hex_bytes::<64>(sig_file).ok_or("the release's signature file is broken")?;
+    key.verify_strict(bytes, &ed25519_dalek::Signature::from_bytes(&sig))
+        .map_err(|_| "the download's signature doesn't match Yaperino's update key".into())
+}
+
+/// The file steps of `swap`: `bytes` go in place of `exe`, the old one stays as `.exe.old`.
+/// `rename` is `std::fs::rename` (a test passes one that fails).
+fn swap_files(
+    exe: &std::path::Path,
+    bytes: &[u8],
+    rename: impl Fn(&std::path::Path, &std::path::Path) -> std::io::Result<()>,
+) -> Result<std::path::PathBuf, String> {
     let new = exe.with_extension("exe.new");
     let old = exe.with_extension("exe.old");
-    std::fs::write(&new, &bytes).map_err(|e| format!("{}: {e}", new.display()))?;
+    std::fs::write(&new, bytes).map_err(|e| format!("{}: {e}", new.display()))?;
     let _ = std::fs::remove_file(&old);
-    std::fs::rename(&exe, &old).map_err(|e| format!("{}: {e}", exe.display()))?;
-    if let Err(e) = std::fs::rename(&new, &exe) {
+    rename(exe, &old).map_err(|e| format!("{}: {e}", exe.display()))?;
+    if let Err(e) = rename(&new, exe) {
         // put the old one back: never leave no program
-        let _ = std::fs::rename(&old, &exe);
+        let _ = rename(&old, exe);
         return Err(format!("{}: {e}", exe.display()));
     }
-    Ok(exe)
+    Ok(exe.to_path_buf())
 }
 
 /// Deletes the program an update replaced (it was still running then).
@@ -335,5 +416,138 @@ mod tests {
         assert!(super::matches_checksum(b"abc", sum));
         assert!(!super::matches_checksum(b"abd", sum));
         assert!(!super::matches_checksum(b"abc", ""));
+    }
+
+    #[test]
+    fn downloads_only_from_github() {
+        for ok in [
+            "https://github.com/XiSZ/yaperino/releases/download/v1/Yaperino.exe",
+            "https://objects.githubusercontent.com/x",
+            "https://release-assets.githubusercontent.com/x?a=b",
+        ] {
+            assert!(super::trusted_url(ok), "{ok}");
+        }
+        for bad in [
+            "http://github.com/x",
+            "https://evil.com/x",
+            "https://github.com.evil.com/x",
+            "https://githubusercontent.com.evil.com/x",
+            "https://github.com@evil.com/x",
+            "https://github.com:8443/x",
+            "https://github.com\\@evil.com/x",
+            "https://evilgithubusercontent.com/x",
+            "",
+        ] {
+            assert!(!super::trusted_url(bad), "{bad}");
+        }
+    }
+
+    /// A fresh signing key and its public key as hex, like src/update_key.txt holds.
+    fn test_key() -> (ed25519_dalek::SigningKey, String) {
+        let mut seed = [0u8; 32];
+        getrandom::fill(&mut seed).unwrap();
+        let k = ed25519_dalek::SigningKey::from_bytes(&seed);
+        let hex = k
+            .verifying_key()
+            .to_bytes()
+            .into_iter()
+            .map(|b| format!("{b:02x}"));
+        (k, hex.collect())
+    }
+
+    fn sign_hex(k: &ed25519_dalek::SigningKey, bytes: &[u8]) -> String {
+        use ed25519_dalek::Signer;
+        let s = k
+            .sign(bytes)
+            .to_bytes()
+            .into_iter()
+            .map(|b| format!("{b:02x}"));
+        s.collect::<String>() + "\n"
+    }
+
+    #[test]
+    fn signature_checks() {
+        let (k, public) = test_key();
+        let sig = sign_hex(&k, b"the exe");
+        // valid
+        assert!(super::verify_signature(b"the exe", &sig, &public).is_ok());
+        // tampered bytes
+        assert!(super::verify_signature(b"the exf", &sig, &public).is_err());
+        // wrong key
+        let (_, other) = test_key();
+        assert!(super::verify_signature(b"the exe", &sig, &other).is_err());
+        // missing or broken signature
+        assert!(super::verify_signature(b"the exe", "", &public).is_err());
+        assert!(super::verify_signature(b"the exe", &sig[2..], &public).is_err());
+        // no key configured
+        assert!(super::public_key("UNSET\n").is_none());
+        assert!(super::verify_signature(b"the exe", &sig, "UNSET\n").is_err());
+    }
+
+    /// The shipped key file is a real key or the UNSET placeholder, nothing broken.
+    #[test]
+    fn embedded_key_parses() {
+        assert!(
+            super::UPDATE_KEY.trim() == "UNSET" || super::public_key(super::UPDATE_KEY).is_some()
+        );
+    }
+
+    #[test]
+    fn unsigned_release_is_refused_before_any_download() {
+        let r = super::Release {
+            exe: "https://evil.com/e".into(),
+            sha256: "https://evil.com/s".into(),
+            ..Default::default()
+        };
+        assert!(!super::signed_release(&r));
+        let err = super::swap(&r).unwrap_err();
+        assert!(err.contains("isn't signed"), "{err}");
+    }
+
+    #[test]
+    fn release_of_finds_signature() {
+        let v: serde_json::Value = serde_json::from_str(
+            r#"{"tag_name":"v1","assets":[{"name":"Yaperino.exe.sig","browser_download_url":"https://x/g"}]}"#,
+        )
+        .unwrap();
+        assert_eq!(super::release_of(&v).unwrap().sig, "https://x/g");
+    }
+
+    fn temp_dir(name: &str) -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!("yaperino-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn swap_files_replaces_and_keeps_old() {
+        let d = temp_dir("swap-ok");
+        let exe = d.join("Yaperino.exe");
+        std::fs::write(&exe, b"old").unwrap();
+        let out = super::swap_files(&exe, b"new", |a, b| std::fs::rename(a, b)).unwrap();
+        assert_eq!(out, exe);
+        assert_eq!(std::fs::read(&exe).unwrap(), b"new");
+        assert_eq!(std::fs::read(d.join("Yaperino.exe.old")).unwrap(), b"old");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn swap_files_restores_old_when_final_rename_fails() {
+        let d = temp_dir("swap-fail");
+        let exe = d.join("Yaperino.exe");
+        std::fs::write(&exe, b"old").unwrap();
+        let new = exe.with_extension("exe.new");
+        let err = super::swap_files(&exe, b"new", |a, b| {
+            if a == new {
+                Err(std::io::Error::other("locked"))
+            } else {
+                std::fs::rename(a, b)
+            }
+        })
+        .unwrap_err();
+        assert!(err.contains("locked"), "{err}");
+        assert_eq!(std::fs::read(&exe).unwrap(), b"old");
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

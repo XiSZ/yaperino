@@ -165,7 +165,7 @@ impl LiveApp {
                     }
                 }
             }
-            let still = |pg: &TabPage| pg.splits.iter().any(|k| *k == target);
+            let still = |pg: &TabPage| pg.splits.contains(&target);
             if !self.pages.iter().any(still) && !self.popups.iter().any(|(_, pg)| still(pg)) {
                 if let Some(i) = self.chat_index(&target) {
                     if target != key {
@@ -2734,7 +2734,9 @@ impl LiveApp {
                 })
                 .collect()
         };
-        let mut tabs: Vec<(&str, Vec<(String, Vec<emotes::Emote>)>)> = Vec::new();
+        // (tab name, sections of (heading, emotes))
+        type EmoteTab<'a> = (&'a str, Vec<(String, Vec<emotes::Emote>)>);
+        let mut tabs: Vec<EmoteTab> = Vec::new();
         // Favourite holds only what you added; the emotes you used are under Recent
         tabs.push((
             "Favourite",
@@ -3901,7 +3903,7 @@ fn split_menu(ui: &mut egui::Ui, act: &mut MainActions, m: &SplitMenu) {
     // External tools > Custom stream player: the scheme before the stream's address
     if let (Some(scheme), Some((p, n))) = (&m.custom_player, m.channels.first()) {
         if ui.button("Open in custom player").clicked() {
-            act.row = Some(RowAction::OpenUrl(format!(
+            act.row = Some(RowAction::OpenCustom(format!(
                 "{scheme}{}",
                 super::watch_urls(*p, n).0
             )));

@@ -6,6 +6,7 @@
 //! - token: `POST https://id.kick.com/oauth/token` (authorization_code, then
 //!   refresh_token), with the app's client secret
 //! - user: `GET https://api.kick.com/public/v1/users`
+//!
 //! Moltorino's other method (chatterino7's login service) belongs to chatterino7 and
 //! is not used. Moltorino's Kick sign-in is not read.
 
@@ -38,7 +39,8 @@ pub struct KickSaved {
 
 impl KickSaved {
     pub fn signed_in(&self) -> bool {
-        !self.token.is_empty() || self.session.get("session_token").is_some()
+        (!self.token.is_empty() && crate::secret::is_usable(&self.token))
+            || self.session.get("session_token").is_some()
     }
 }
 
@@ -282,6 +284,14 @@ pub fn fresh(saved: &KickSaved) -> Result<KickSaved, String> {
     let mut s = saved.clone();
     if s.token.is_empty() {
         return Err("Not signed in to Kick".into());
+    }
+    if ![&s.token, &s.refresh, &s.client_secret]
+        .iter()
+        .all(|v| crate::secret::is_usable(v))
+    {
+        return Err(
+            "This Kick sign-in was saved by another Windows user or PC; sign in again".into(),
+        );
     }
     if crate::model::now_unix() < s.expires_at {
         return Ok(s);

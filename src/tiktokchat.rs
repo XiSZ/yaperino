@@ -7,6 +7,7 @@
 //!    an "im_enter_room" frame, a "hb" heartbeat every 10 s, and "ack" frames when asked,
 //! 4. protobuf frames (payload often gzip): messages of type `WebcastChatMessage`
 //!    carry the user (3 = nickname, 38 = handle) and the text (field 3).
+//!
 //! Sending needs TikTok's signed requests, which this app does not rebuild.
 
 use crate::chat::{clock, ChatLine, Event};
@@ -75,7 +76,8 @@ pub fn fields(data: &[u8]) -> Vec<Field<'_>> {
                     1 => 8,
                     _ => 4,
                 };
-                if pos + len > data.len() {
+                // not `pos + len`: a huge length varint would overflow it and pass the check
+                if len > data.len() - pos {
                     break;
                 }
                 out.push(Field {
@@ -461,6 +463,16 @@ fn session(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn huge_length_does_not_panic() {
+        // field 1, wire type 2, length u64::MAX (10-byte varint), then one byte
+        let mut data = vec![0x0a];
+        data.extend([0xff; 9]);
+        data.push(0x01);
+        data.push(0x00);
+        assert!(fields(&data).is_empty());
+    }
 
     /// Builds a frame the way TikTok sends chat and decodes it again.
     #[test]

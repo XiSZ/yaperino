@@ -72,6 +72,29 @@ Releases built by GitHub get the Twitch Client ID from the repository secret
 you register a new Twitch app, update that secret with the new Client ID. (A Client ID isn't
 a password, but this keeps it out of the code.)
 
+## Update signing
+
+The app's updater installs a new `Yaperino.exe` only if its ed25519 signature
+(`Yaperino.exe.sig` on the release) matches the public key in `src/update_key.txt`. So
+someone who could change a release still can't push an exe to users. The release workflow
+signs with the private key from the repository secret `YAPERINO_UPDATE_SIGNING_KEY`:
+
+```
+gh secret set YAPERINO_UPDATE_SIGNING_KEY < yaperino-update-signing-key.txt
+```
+
+- Keep the private key file (PEM) off GitHub and out of this folder; back it up somewhere
+  safe. Lose it and you have to rotate.
+- Without the secret, releases still build (the run shows a warning) but have no `.sig`: the
+  app then only offers the download page, never "Update and restart".
+- `src/update_key.txt` set to `UNSET` turns self-updating off the same way.
+- Rotating the key: `openssl genpkey -algorithm ed25519 -out new-key.txt`, put its public key
+  in `src/update_key.txt` (the last 32 bytes of
+  `openssl pkey -in new-key.txt -pubout -outform DER`, as 64 hex characters), replace the
+  secret, release. Copies older than that release only trust the old key: to let them update
+  by themselves, make that one release while the secret still holds the old key, then
+  replace the secret. If the old key leaked, skip that: users download that release by hand.
+
 ## Git on this computer
 
 The project is a normal clone in `C:\dev\yaperino`. Keep it outside Documents: Windows'

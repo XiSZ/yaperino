@@ -49,7 +49,10 @@ pub fn apply_ignores(text: &str, rules: &[Ignore]) -> Option<String> {
             if r.block {
                 return None;
             }
-            t = r.re.replace_all(&t, r.replacement.as_str()).into_owned();
+            // NoExpand: a "$" in the user's replacement is plain text, not a capture group
+            t =
+                r.re.replace_all(&t, regex::NoExpand(&r.replacement))
+                    .into_owned();
         }
     }
     Some(t)
@@ -168,7 +171,8 @@ fn tokenize(s: &str) -> Result<Vec<Tok>, String> {
             let mut v = String::new();
             i += 1;
             while i < c.len() && c[i] != q {
-                if c[i] == '\\' && i + 1 < c.len() {
+                // only \" and \\ are escapes: other backslashes stay for regexes (\b, \d)
+                if c[i] == '\\' && i + 1 < c.len() && (c[i + 1] == q || c[i + 1] == '\\') {
                     i += 1;
                 }
                 v.push(c[i]);
@@ -455,6 +459,24 @@ mod tests {
         );
         assert_eq!(apply_ignores("buy spam now", &rules), None);
         assert_eq!(apply_ignores("hello", &rules).as_deref(), Some("hello"));
+        let dollar = vec![Ignore {
+            re: pattern_regex("price", false, false).unwrap(),
+            block: false,
+            replacement: "cost $5".into(),
+        }];
+        assert_eq!(
+            apply_ignores("the price", &dollar).as_deref(),
+            Some("the cost $5")
+        );
+    }
+
+    #[test]
+    fn filter_regex_keeps_backslashes() {
+        let m = parse_filter(r#"message.content matches "\bfoo\d+""#).unwrap();
+        assert!(eval(&m, &msg("amy", "a foo12 b")));
+        assert!(!eval(&m, &msg("amy", "foobar")));
+        let q = parse_filter(r#"message.content contains "say \"hi\" \\ ok""#).unwrap();
+        assert!(eval(&q, &msg("amy", r#"they say "hi" \ ok"#)));
     }
 
     #[test]

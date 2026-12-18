@@ -190,9 +190,26 @@ fn file(channel: &str) -> PathBuf {
 
 /// A channel's saved actions, oldest first.
 pub fn load(channel: &str) -> Vec<Entry> {
-    std::fs::read_to_string(file(channel))
-        .map(|t| parse_lines(&t))
-        .unwrap_or_default()
+    load_from(&file(channel))
+}
+
+/// Reads a mod log file; one holding more than MAX_KEPT lines (append only adds) is
+/// rewritten with the newest MAX_KEPT.
+fn load_from(path: &std::path::Path) -> Vec<Entry> {
+    let Ok(t) = std::fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    let mut all = parse_lines(&t);
+    if t.lines().count() > MAX_KEPT {
+        trim(&mut all);
+        let text: String = all
+            .iter()
+            .filter_map(|e| serde_json::to_string(e).ok())
+            .map(|l| l + "\n")
+            .collect();
+        let _ = std::fs::write(path, text);
+    }
+    all
 }
 
 fn parse_lines(t: &str) -> Vec<Entry> {
@@ -201,22 +218,11 @@ fn parse_lines(t: &str) -> Vec<Entry> {
         .collect()
 }
 
-/// Adds an action to a channel's file; `all` is the channel's list with it (to rewrite the
-/// file when it's grown past MAX_KEPT).
-pub fn append(channel: &str, e: &Entry, all: &[Entry]) {
+/// Adds an action to the end of a channel's file (load trims the file when it's too long).
+pub fn append(channel: &str, e: &Entry) {
     use std::io::Write;
     let _ = std::fs::create_dir_all(dir());
     let path = file(channel);
-    if all.len() > MAX_KEPT + MAX_KEPT / 10 {
-        let keep = &all[all.len() - MAX_KEPT..];
-        let text: String = keep
-            .iter()
-            .filter_map(|e| serde_json::to_string(e).ok())
-            .map(|l| l + "\n")
-            .collect();
-        let _ = std::fs::write(&path, text);
-        return;
-    }
     if let Ok(mut f) = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
@@ -324,5 +330,31 @@ mod tests {
         let mut all = vec![Entry::default(); MAX_KEPT + 3];
         trim(&mut all);
         assert_eq!(all.len(), MAX_KEPT);
+    }
+
+    #[test]
+    fn load_trims_an_oversized_file() {
+        let dir = std::env::temp_dir().join(format!("yaperino-modlog-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("chan.jsonl");
+        let text: String = (0..MAX_KEPT as i64 + 7)
+            .map(|time| {
+                serde_json::to_string(&Entry {
+                    time,
+                    ..Entry::default()
+                })
+                .unwrap()
+                    + "\n"
+            })
+            .collect();
+        std::fs::write(&path, text).unwrap();
+        let all = load_from(&path);
+        assert_eq!(all.len(), MAX_KEPT);
+        assert_eq!(all[0].time, 7);
+        // the file itself was shortened too, so the next load reads only MAX_KEPT lines
+        let again = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(again.lines().count(), MAX_KEPT);
+        assert_eq!(load_from(&path), all);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
