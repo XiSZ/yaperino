@@ -53,40 +53,50 @@ def changes(older, tag):
 
 
 def changelog(releases):
+    """The whole changelog, and the newest release's items for the home page."""
     parts = []
+    latest = ""
     for i, r in enumerate(releases):
         tag = r["tag_name"]
         older = releases[i + 1]["tag_name"] if i + 1 < len(releases) else None
         items = "".join(f"<li>{html.escape(t)}</li>" for t in changes(older, tag))
+        latest = latest or items
         assets = "".join(
             f'<a href="{html.escape(a["browser_download_url"])}">{html.escape(a["name"])}</a>'
             for a in r.get("assets", [])
         )
         parts.append(
-            f'  <article class="release" id="{html.escape(tag)}">' + NL
-            + f"    <h2>{html.escape(r.get('name') or tag)}</h2>" + NL
-            + f'    <p class="date">{nice_date(r["published_at"])} · '
+            f'    <article class="release" id="{html.escape(tag)}">' + NL
+            + f'      <div class="release-meta">' + NL
+            + f"        <h2>{html.escape(r.get('name') or tag)}</h2>" + NL
+            + f'        <p class="date">{nice_date(r["published_at"])} · '
             + f'<a href="{html.escape(r["html_url"])}">on GitHub</a></p>' + NL
-            + f'    <ul class="notes">{items}</ul>' + NL
-            + f'    <div class="assets">{assets}</div>' + NL
-            + "  </article>"
+            + "      </div>" + NL
+            + f'      <div class="release-body">' + NL
+            + f'        <ul class="notes">{items}</ul>' + NL
+            + f'        <div class="assets">{assets}</div>' + NL
+            + "      </div>" + NL
+            + "    </article>"
         )
-    return NL.join(parts)
+    return NL.join(parts), latest
 
 
 def main():
     releases = [r for r in api("/releases?per_page=100") if not r["draft"] and not r["prerelease"]]
     if releases:
+        log, latest = changelog(releases)
         values = {
             "{{VERSION}}": releases[0]["tag_name"],
             "{{RELEASE_DATE}}": nice_date(releases[0]["published_at"]),
-            "{{CHANGELOG}}": changelog(releases),
+            "{{CHANGELOG}}": log,
+            "{{LATEST_NOTES}}": latest,
         }
     else:
         values = {
             "{{VERSION}}": "latest version",
             "{{RELEASE_DATE}}": "",
-            "{{CHANGELOG}}": "  <p>No releases yet.</p>",
+            "{{CHANGELOG}}": "    <p>No releases yet.</p>",
+            "{{LATEST_NOTES}}": "<li>No releases yet.</li>",
         }
 
     if os.path.isdir(OUT):

@@ -5,29 +5,47 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Changelog · Yaperino</title>
 <meta name="description" content="Every Yaperino release with its changes and downloads.">
-<meta name="theme-color" content="#4a1da8">
+<meta name="theme-color" content="#090b10">
 <link rel="icon" type="image/png" href="img/logo.png">
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
+<a class="skip" href="#main">Skip to content</a>
 <header class="top">
-  <a class="brand" href="./"><img src="img/logo.png" alt="" width="32" height="32"><span>Yaperino</span></a>
-  <nav>
-    <a href="./#features">Features</a>
-    <a href="./#download">Download</a>
-    <a href="changelog.html">Changelog</a>
-    <a href="https://github.com/XiSZ/yaperino">GitHub</a>
-  </nav>
+  <div class="top-in">
+    <a class="brand" href="./"><img src="img/logo.png" alt="" width="32" height="32">Yaperino</a>
+    <nav aria-label="Site">
+      <a href="./#features">Features</a>
+      <a href="./#download">Download</a>
+      <a href="privacy.html">Privacy</a>
+      <a href="https://github.com/XiSZ/yaperino">GitHub</a>
+    </nav>
+    <a class="top-cta" href="./#download">Download</a>
+  </div>
 </header>
 
-<main class="page">
-  <h1>Changelog</h1>
-  <p class="muted">Every release, newest first. Each one has downloads for Windows, macOS and Linux.</p>
+<main id="main" class="page">
+  <header class="page-head">
+    <p class="label">Changelog</p>
+    <h1>Every release, newest first.</h1>
+    <p>Each one has downloads for Windows, macOS and Linux.</p>
+  </header>
+  <div class="page-body">
 {{CHANGELOG}}
+  </div>
 </main>
 
 <footer>
-  <p><a href="./">Home</a> · <a href="privacy.html">Privacy</a> · <a href="https://github.com/XiSZ/yaperino/releases">All releases on GitHub</a></p>
+  <div class="foot-top">
+    <a class="brand" href="./"><img src="img/logo.png" alt="" width="30" height="30">Yaperino</a>
+    <nav aria-label="Footer">
+      <a href="./">Home</a>
+      <a href="./#download">Download</a>
+      <a href="privacy.html">Privacy</a>
+      <a href="https://github.com/XiSZ/yaperino/releases">All releases on GitHub</a>
+    </nav>
+  </div>
+  <p>Yaperino is its own code, written in Rust with egui, and isn't affiliated with Chatterino, chatterino7, Moltorino, Chatty, Twitch, Kick, YouTube or TikTok.</p>
 </footer>
 </body>
 </html>
