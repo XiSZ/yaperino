@@ -66,13 +66,17 @@ def changelog(releases):
             for a in r.get("assets", [])
         )
         parts.append(
-            f'  <article class="release" id="{html.escape(tag)}">' + NL
-            + f"    <h2>{html.escape(r.get('name') or tag)}</h2>" + NL
-            + f'    <p class="date">{nice_date(r["published_at"])} · '
+            f'    <article class="release" id="{html.escape(tag)}">' + NL
+            + f'      <div class="release-meta">' + NL
+            + f"        <h2>{html.escape(r.get('name') or tag)}</h2>" + NL
+            + f'        <p class="date">{nice_date(r["published_at"])} · '
             + f'<a href="{html.escape(r["html_url"])}">on GitHub</a></p>' + NL
-            + f'    <ul class="notes">{items}</ul>' + NL
-            + f'    <div class="assets">{assets}</div>' + NL
-            + "  </article>"
+            + "      </div>" + NL
+            + f'      <div class="release-body">' + NL
+            + f'        <ul class="notes">{items}</ul>' + NL
+            + f'        <div class="assets">{assets}</div>' + NL
+            + "      </div>" + NL
+            + "    </article>"
         )
     return NL.join(parts), latest
 
@@ -91,7 +95,7 @@ def main():
         values = {
             "{{VERSION}}": "latest version",
             "{{RELEASE_DATE}}": "",
-            "{{CHANGELOG}}": "  <p>No releases yet.</p>",
+            "{{CHANGELOG}}": "    <p>No releases yet.</p>",
             "{{LATEST_NOTES}}": "<li>No releases yet.</li>",
         }
 
