@@ -4,6 +4,7 @@
 //! - a Start menu shortcut %APPDATA%\Microsoft\Windows\Start Menu\Programs\Yaperino.lnk,
 //! - an Apps list entry under HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\Yaperino
 //!   whose Uninstall runs `Yaperino.exe --uninstall`.
+//!
 //! Settings and sign-ins (%APPDATA%\Yaperino) are shared with the copy and kept on uninstall.
 
 use std::path::PathBuf;

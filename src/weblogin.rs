@@ -51,12 +51,13 @@ impl WebSession {
             .iter()
             .find(|(n, _)| n == name)
             .map(|(_, v)| v.as_str())
-            .filter(|v| !v.is_empty())
+            .filter(|v| !v.is_empty() && crate::secret::is_usable(v))
     }
-    /// The `Cookie:` header value.
+    /// The `Cookie:` header value (without saved cookies that couldn't be decrypted).
     pub fn header(&self) -> String {
         self.cookies
             .iter()
+            .filter(|(_, v)| crate::secret::is_usable(v))
             .map(|(n, v)| format!("{n}={v}"))
             .collect::<Vec<_>>()
             .join("; ")

@@ -58,7 +58,8 @@ fn msg(
 
 fn parse_hex(c: &str) -> Option<[u8; 3]> {
     let h = c.strip_prefix('#')?;
-    if h.len() < 6 {
+    // sliced by bytes below: plain hex digits only (a "#a€bcd" from Kick would panic)
+    if h.len() != 6 || !h.bytes().all(|b| b.is_ascii_hexdigit()) {
         return None;
     }
     let p = |i: usize| u8::from_str_radix(&h[i..i + 2], 16).ok();
@@ -74,7 +75,11 @@ pub fn kick_segments(content: &str) -> Vec<Seg> {
     while let Some(i) = rest.find("[emote:") {
         let Some(j) = rest[i..].find(']') else { break };
         let inner = &rest[i + 7..i + j];
-        if let Some((id, name)) = inner.split_once(':') {
+        // the id goes into a URL: only digits, anything else stays plain text
+        if let Some((id, name)) = inner
+            .split_once(':')
+            .filter(|(id, _)| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()))
+        {
             if i > 0 {
                 out.push(Seg::Text(rest[..i].to_string()));
             }
@@ -566,6 +571,28 @@ mod tests {
         assert!(
             matches!(&s[1], Seg::Emote(e) if e.name == "KEKW" && e.url.ends_with("37226/fullsize"))
         );
+    }
+
+    #[test]
+    fn kick_emote_id_must_be_digits() {
+        let s = kick_segments("a [emote:../x?y:KEKW] b");
+        assert!(s.iter().all(|x| matches!(x, Seg::Text(_))));
+        let text: String = s
+            .iter()
+            .map(|x| match x {
+                Seg::Text(t) => t.as_str(),
+                _ => "",
+            })
+            .collect();
+        assert_eq!(text, "a [emote:../x?y:KEKW] b");
+    }
+
+    #[test]
+    fn hex_colour_needs_six_ascii_digits() {
+        assert_eq!(parse_hex("#FF8000"), Some([255, 128, 0]));
+        assert_eq!(parse_hex("#a€bcd"), None); // would split '€' and panic
+        assert_eq!(parse_hex("#FF8000AA"), None);
+        assert_eq!(parse_hex("#FF80"), None);
     }
 
     /// Network: joins a Kick chatroom and a YouTube live chat and waits for lines.

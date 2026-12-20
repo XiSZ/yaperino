@@ -19,8 +19,11 @@ pub const TIKTOK_ROOM: &str =
     "https://www.tiktok.com/api-live/user/room/?aid=1988&sourceType=54&uniqueId=";
 pub const YOUTUBE: &str = "https://www.youtube.com/";
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize,
+)]
 pub enum Platform {
+    #[default]
     Twitch,
     Kick,
     YouTube,
@@ -59,12 +62,6 @@ impl Platform {
             Platform::YouTube => egui::Color32::from_rgb(0xff, 0x33, 0x33),
             Platform::TikTok => egui::Color32::from_rgb(0x25, 0xf4, 0xee),
         }
-    }
-}
-
-impl Default for Platform {
-    fn default() -> Self {
-        Platform::Twitch
     }
 }
 
@@ -1035,6 +1032,14 @@ pub const CHECK_THREADS: usize = 6;
 /// YouTube / TikTok channels without an open tab checked per round (see `LinkChecker`).
 const SLOW_PER_ROUND: usize = 60;
 
+/// The `cap` channels checked longest ago (never checked first), so with rounds 5+ minutes
+/// apart the same first ones aren't picked every round while the rest never get a turn.
+fn oldest_first<K>(mut stale: Vec<(Option<std::time::Instant>, K)>, cap: usize) -> Vec<K> {
+    // None sorts before Some, older Some before newer; stable, so ties keep list order
+    stale.sort_by_key(|(at, _)| *at);
+    stale.into_iter().take(cap).map(|(_, k)| k).collect()
+}
+
 /// Live checks for every known channel on Kick, YouTube and TikTok, keeping the last
 /// answer of channels not due this round, so they don't look offline in between.
 #[derive(Default)]
@@ -1071,29 +1076,26 @@ impl LinkChecker {
         let now = std::time::Instant::now();
         let mut due: Vec<(Platform, String)> = Vec::new();
         let mut seen = std::collections::HashSet::new();
-        let mut slow = 0;
+        let mut slow = Vec::new();
         for (key, group) in &owners {
             if !seen.insert(key.clone()) {
                 continue;
             }
-            let fresh = self
-                .cache
-                .get(key)
-                .is_some_and(|(at, _)| now.duration_since(*at) < recheck_after(key.0));
+            let last = self.cache.get(key).map(|(at, _)| *at);
+            let fresh = last.is_some_and(|at| now.duration_since(at) < recheck_after(key.0));
             if open.contains(group) {
                 due.push(key.clone());
             } else if !fresh {
-                // a YouTube page or a spaced-out TikTok answer each take a while: a few per
-                // round, the rest in the next rounds, so one round never takes minutes
-                if key.0 != Platform::Kick {
-                    if slow >= SLOW_PER_ROUND {
-                        continue;
-                    }
-                    slow += 1;
+                if key.0 == Platform::Kick {
+                    due.push(key.clone());
+                } else {
+                    slow.push((last, key.clone()));
                 }
-                due.push(key.clone());
             }
         }
+        // a YouTube page or a spaced-out TikTok answer each take a while: a few per
+        // round, the rest in the next rounds, so one round never takes minutes
+        due.extend(oldest_first(slow, SLOW_PER_ROUND));
         let queue = std::sync::Mutex::new(due);
         let done: std::sync::Mutex<Vec<((Platform, String), Checked)>> =
             std::sync::Mutex::new(Vec::new());
@@ -1152,6 +1154,31 @@ impl LinkChecker {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 100 slow channels, 60 per round, rounds 10 minutes apart: all checked within two rounds.
+    #[test]
+    fn slow_channels_take_turns() {
+        use std::time::{Duration, Instant};
+        let mut last: Vec<Option<Instant>> = vec![None; 100];
+        let start = Instant::now();
+        for round in 0..2u64 {
+            let now = start + Duration::from_secs(600 * (round + 1));
+            let stale = last.iter().copied().zip(0..100).collect();
+            let picked = oldest_first(stale, 60);
+            assert_eq!(picked.len(), 60);
+            for i in picked {
+                last[i] = Some(now);
+            }
+        }
+        assert!(last.iter().all(|t| t.is_some()));
+        // the third round takes the 60 checked longest ago (round one's that round two skipped)
+        let stale = last.iter().copied().zip(0..100).collect();
+        let first = start + Duration::from_secs(600);
+        assert!(oldest_first(stale, 60)
+            .iter()
+            .take(20)
+            .all(|&i| last[i] == Some(first)));
+    }
 
     /// Network: `cargo test -- --ignored platform_checks --nocapture`
     #[test]

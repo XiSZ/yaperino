@@ -9,156 +9,105 @@
 <meta property="og:description" content="A desktop chat for Twitch, Kick, YouTube and TikTok, in the style of Chatterino.">
 <meta property="og:image" content="https://xisz.github.io/yaperino/img/live.png">
 <meta property="og:url" content="https://xisz.github.io/yaperino/">
-<meta name="theme-color" content="#090b10">
+<meta name="theme-color" content="#f7f6f3" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#1a1a1a" media="(prefers-color-scheme: dark)">
 <link rel="icon" type="image/png" href="img/logo.png">
-<link rel="preload" href="fonts/instrument-sans.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
 <a class="skip" href="#main">Skip to content</a>
 <header class="top">
-  <div class="top-in">
-    <a class="brand" href="./"><img src="img/logo.png" alt="" width="32" height="32">Yaperino</a>
-    <nav aria-label="Site">
-      <a href="#features">Features</a>
-      <a href="changelog.html">Changelog</a>
-      <a href="privacy.html">Privacy</a>
-      <a href="https://github.com/XiSZ/yaperino">GitHub</a>
-    </nav>
-    <a class="top-cta" href="#download">Download</a>
-  </div>
+  <a class="brand" href="./"><img src="img/logo.png" alt="" width="28" height="28">Yaperino</a>
+  <nav aria-label="Site">
+    <a href="#download">Download</a>
+    <a href="changelog.html">Changelog</a>
+    <a href="privacy.html">Privacy</a>
+    <a href="https://github.com/XiSZ/yaperino">Source</a>
+  </nav>
 </header>
 
 <main id="main">
-<section class="hero">
-  <div class="hero-grid">
-    <div class="hero-copy">
-      <p class="eyebrow"><span class="dot"></span>Twitch · Kick · YouTube · TikTok</p>
-      <h1>Four live chats.<br>One desktop window.</h1>
-      <p class="lead">Yaperino looks and behaves like <a href="https://github.com/Chatterino/chatterino2">Chatterino</a>: tabs, splits, the same hotkeys. Join a streamer once and their chat from all four sites shows up in one split, each line marked with where it came from. Next to that sits a copy of <a href="https://github.com/chatty/chatty">Chatty</a>'s Live Streams list, so you can see who you follow is live without opening a browser.</p>
-      <div class="cta">
-        <a id="main-download" class="button" href="#download">Download</a>
-        <a class="button ghost" href="https://github.com/XiSZ/yaperino">View source</a>
-      </div>
-      <p class="meta">{{VERSION}} · <span id="other-systems">Windows 10 and 11; macOS and Linux builds are experimental</span> · Free, MIT licensed</p>
-    </div>
-
-    <dl class="specs" aria-label="Release details">
-      <div>
-        <dt>Current release</dt>
-        <dd>{{VERSION}}<small>{{RELEASE_DATE}}</small></dd>
-      </div>
-      <div>
-        <dt>Platforms</dt>
-        <dd>Windows 10 &amp; 11<small>macOS 11+ and Linux x86_64 <span class="tag">experimental</span></small></dd>
-      </div>
-      <div>
-        <dt>License</dt>
-        <dd>MIT<small>Free to use and open source</small></dd>
-      </div>
-    </dl>
-  </div>
-
-  <figure class="showcase">
-    <div class="showcase-glow" aria-hidden="true"></div>
-    <picture>
-      <source media="(max-width: 640px)" srcset="img/live-narrow.png" width="786" height="600">
-      <img src="img/live.png" width="1570" height="600" alt="Yaperino's main window with the Live Streams list open on the left, showing channel names, viewer counts, uptime, titles and games; a chat split with Twitch, Kick and YouTube messages is on the right.">
-    </picture>
-    <figcaption>The Live Streams window (<kbd>Alt</kbd>+<kbd>L</kbd>) over a chat split. Everything in the picture is sample data from the app's screenshot mode.</figcaption>
-  </figure>
-
-  <div class="strip" aria-label="Supported services">
-    <span class="strip-label">Chat</span>
-    <span>Twitch</span><span>Kick</span><span>YouTube</span><span>TikTok</span>
-    <span class="sep" aria-hidden="true"></span>
-    <span class="strip-label">Emotes</span>
-    <span>Twitch</span><span>7TV</span><span>BetterTTV</span><span>FrankerFaceZ</span><span>Kick</span>
-    <span class="sep" aria-hidden="true"></span>
-    <span class="strip-label">Extras</span>
-    <span>Streamlink</span><span>Lua plugins</span>
-  </div>
+<section class="intro">
+  <h1>A desktop chat for Twitch, Kick, YouTube and&nbsp;TikTok.</h1>
+  <p class="lead">Yaperino looks and behaves like <a href="https://github.com/Chatterino/chatterino2">Chatterino</a>: tabs, splits, the same hotkeys. Join a streamer once and their chat from all four sites shows up in one split, each line marked with where it came from. Next to that sits a copy of <a href="https://github.com/chatty/chatty">Chatty</a>'s Live Streams list, so you can see who you follow is live without opening a browser.</p>
+  <p class="get">
+    <a id="main-download" class="button" href="#download">Download</a>
+    <span class="get-note">{{VERSION}} · <span id="other-systems">Windows 10 and 11; macOS and Linux builds are experimental</span> · free, MIT licensed</span>
+  </p>
 </section>
 
-<section class="block features" id="features" aria-labelledby="what">
-  <div class="sec-head">
-    <p class="label">Features</p>
-    <h2 id="what">What it does</h2>
-  </div>
+<figure class="shot">
+  <picture>
+    <source media="(max-width: 600px)" srcset="img/live-narrow.png" width="786" height="600">
+    <img src="img/live.png" width="1570" height="600" alt="Yaperino's main window with the Live Streams list open on the left, showing channel names, viewer counts, uptime, titles and games; a chat split with Twitch, Kick and YouTube messages is on the right.">
+  </picture>
+  <figcaption>The Live Streams window (<kbd>Alt</kbd>+<kbd>L</kbd>) over a chat split. Everything in the picture is sample data from the app's screenshot mode.</figcaption>
+</figure>
 
-  <div class="bento">
-    <article class="card s7">
-      <span class="num">01</span>
-      <h3>Four sites, one split</h3>
+<section class="what" aria-labelledby="what">
+  <h2 id="what">What it does</h2>
+
+  <dl class="features">
+    <dt>Four sites, one split</dt>
+    <dd>
       <p>Joining a channel joins it on Twitch, Kick, YouTube and TikTok at the same time. Yaperino finds the other accounts from the streamer's Twitch and Kick profile links or by the same name, and you can set them by hand in <span class="path">Settings &gt; Platforms</span>. A small logo in front of each message says which site it came from. The button next to the message box picks where your own message goes.</p>
-    </article>
+    </dd>
 
-    <article class="card s5">
-      <span class="num">02</span>
-      <h3>Live Streams <small>(<kbd>Alt</kbd>+<kbd>L</kbd>)</small></h3>
+    <dt>Live Streams</dt>
+    <dd>
       <p>Modelled on Chatty. It lists every channel your Twitch account follows that is live, plus any channel you have open, and checks the same names on Kick, YouTube and TikTok. Uptime, viewers, game and title, one section per platform, favourites first if you want. Click a stream to open its chat, or select several and open them as splits of one tab. It can also send a desktop notification when a chosen channel goes live.</p>
-    </article>
+    </dd>
 
-    <article class="card s5">
-      <span class="num">03</span>
-      <h3>Chatterino habits</h3>
+    <dt>Chatterino habits</dt>
+    <dd>
       <p>If your fingers know Chatterino they will mostly work here: <kbd>Ctrl</kbd>+<kbd>T</kbd> adds a split, <kbd>Ctrl</kbd>+<kbd>W</kbd> closes it, <kbd>Ctrl</kbd>+<kbd>R</kbd> changes channel, <kbd>Ctrl</kbd>+<kbd>E</kbd> opens emotes, <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>F</kbd> searches every open chat. All 27 hotkeys can be changed. Highlights, ignores, nicknames, custom commands and Chatterino's filter language (<code>message.emote_only</code> and friends) are there, and the settings window follows chatterino7's layout. Emotes come from Twitch, 7TV, BetterTTV, FrankerFaceZ and Kick.</p>
-    </article>
+    </dd>
 
-    <article class="card s7">
-      <span class="num">04</span>
-      <h3>Mod tools <small>(Twitch)</small></h3>
+    <dt>Mod tools <small>(Twitch)</small></dt>
+    <dd>
       <p>Timeouts, bans, warnings, chat modes, announcements, shoutouts, and for your own channel polls, predictions and raids, all through Twitch's API. In channels you moderate the sword in the split header puts mod buttons in front of every line. Messages held by AutoMod show up in chat with Allow and Deny, unban requests get their own window, and <code>/modlogs</code> shows a searchable log of every ban, timeout and deletion.</p>
-      <figure>
-        <img src="img/mod.png" width="786" height="392" alt="A chat split with a pinned message bar at the top and two AutoMod messages: one waiting with Allow and Deny buttons, one marked as denied by a moderator.">
+      <figure class="inline">
+        <img src="img/mod.png" width="786" height="392" loading="lazy" alt="A chat split with a pinned message bar at the top and two AutoMod messages: one waiting with Allow and Deny buttons, one marked as denied by a moderator.">
         <figcaption>A pinned message and two AutoMod holds, one still waiting.</figcaption>
       </figure>
-    </article>
+    </dd>
 
-    <article class="card s5">
-      <span class="num">05</span>
-      <h3>Usercards</h3>
+    <dt>Usercards</dt>
+    <dd>
       <p>Click a name to see when the account was made, when it followed (if you're a mod), its earlier Twitch names, and its messages in this chat and in your logs.</p>
-      <figure>
-        <img src="img/usercard.png" width="474" height="422" alt="A usercard for a sample user showing the join date, follower count, follow date, two previous names, buttons for mention, copy, hide, channel and logs, and one message.">
+      <figure class="inline narrow">
+        <img src="img/usercard.png" width="474" height="422" loading="lazy" alt="A usercard for a sample user showing the join date, follower count, follow date, two previous names, buttons for mention, copy, hide, channel and logs, and one message.">
       </figure>
-    </article>
+    </dd>
 
-    <article class="card s7">
-      <span class="num">06</span>
-      <h3>Translation</h3>
+    <dt>Translation</dt>
+    <dd>
       <p>Right-click a message and pick Translate, or turn on auto-translate for a whole chat. It uses Google's translator by default (no key needed) or DeepL if you paste in your own key. Nothing is sent until you ask for it.</p>
-      <figure>
-        <img src="img/translate.png" width="786" height="316" alt="A German chat message with its English translation shown in grey on the line below.">
+      <figure class="inline">
+        <img src="img/translate.png" width="786" height="316" loading="lazy" alt="A German chat message with its English translation shown in grey on the line below.">
       </figure>
-    </article>
+    </dd>
 
-    <article class="card s4">
-      <span class="num">07</span>
-      <h3>Spellcheck</h3>
+    <dt>Spellcheck</dt>
+    <dd>
       <p>Red underlines in the message box, with suggestions on right-click. English is built in; 32 other languages are downloaded once when you pick them. Emote names, user names and the usual chat words are left alone.</p>
-    </article>
+    </dd>
 
-    <article class="card s4">
-      <span class="num">08</span>
-      <h3>Plugins</h3>
+    <dt>Plugins</dt>
+    <dd>
       <p>Lua 5.4 plugins in Chatterino's style, using a subset of its <code>c2</code> API. They run sandboxed and can only touch the network or your files if you give them permission.</p>
-    </article>
+    </dd>
 
-    <article class="card s4">
-      <span class="num">09</span>
-      <h3>Smaller things</h3>
+    <dt>Smaller things</dt>
+    <dd>
       <p>Reply threads, recent chat history when a Twitch chat opens, link previews on hover, chat logs to files, image upload by pasting, Streamlink for all four sites, tab groups, locked tabs, four themes, closing to the tray on Windows, and a daily settings backup that never includes your sign-ins.</p>
-    </article>
-  </div>
+    </dd>
+  </dl>
 </section>
 
-<section class="limits" aria-labelledby="limits">
-  <div class="limits-head">
-    <p class="label">Straight answers</p>
-    <h2 id="limits">What it doesn't do</h2>
-  </div>
-  <ul class="limits-list">
+<section class="honest" aria-labelledby="limits">
+  <h2 id="limits">What it doesn't do</h2>
+  <ul>
     <li><strong>TikTok is read only.</strong> You can follow a TikTok LIVE chat but not write in it.</li>
     <li><strong>You don't need an account to read.</strong> Signed out, Yaperino joins Twitch chat anonymously and reads Kick and YouTube without signing in. You only sign in to write, to moderate, or to get your followed list.</li>
     <li><strong>No telemetry.</strong> No usage stats, no crash reports, no account with us. Settings and sign-ins stay in a folder on your computer. The <a href="privacy.html">privacy page</a> lists every service the app talks to and why.</li>
@@ -166,26 +115,23 @@
   </ul>
 </section>
 
-<section id="download" class="block download" aria-labelledby="download-h">
-  <div class="sec-head">
-    <p class="label">Download</p>
-    <h2 id="download-h">Get Yaperino</h2>
-    <p>{{VERSION}}, released {{RELEASE_DATE}}. Older versions are on the <a href="changelog.html">changelog</a>.</p>
-  </div>
+<section id="download" class="download" aria-labelledby="download-h">
+  <h2 id="download-h">Download</h2>
+  <p>{{VERSION}}, released {{RELEASE_DATE}}. Older versions are on the <a href="changelog.html">changelog</a>.</p>
 
   <div class="tiles">
-    <div class="tile featured" data-os="windows">
-      <h3>Windows 10 or 11 <span class="tag">Stable</span></h3>
+    <div class="tile" data-os="windows">
+      <h3>Windows 10 or 11</h3>
       <p><a class="button" href="https://github.com/XiSZ/yaperino/releases/latest/download/Yaperino.exe">Yaperino.exe</a></p>
       <p>One file, nothing to install. The program isn't code-signed, so Windows may call it unknown: click <em>More info</em>, then <em>Run anyway</em>. If you want it in the Start menu, use <span class="path">Settings &gt; About &gt; Install Yaperino</span> (no admin rights needed).</p>
     </div>
     <div class="tile" data-os="macos">
-      <h3>macOS 11 or newer <span class="tag">Experimental</span></h3>
+      <h3>macOS 11 or newer <span class="note">experimental</span></h3>
       <p><a class="button" href="https://github.com/XiSZ/yaperino/releases/latest/download/Yaperino-macos.zip">Yaperino-macos.zip</a></p>
       <p>One app for Apple Silicon and Intel. Unzip it and move it to Applications. The first time, macOS blocks it because it isn't signed by an Apple developer: go to <span class="path">System Settings &gt; Privacy &amp; Security</span> and click <em>Open Anyway</em>.</p>
     </div>
     <div class="tile" data-os="linux">
-      <h3>Linux, x86_64 <span class="tag">Experimental</span></h3>
+      <h3>Linux, x86_64 <span class="note">experimental</span></h3>
       <p><a class="button" href="https://github.com/XiSZ/yaperino/releases/latest/download/Yaperino-linux-x86_64.tar.gz">Yaperino-linux-x86_64.tar.gz</a></p>
       <p>Extract it and run <code>./yaperino</code>. Signing in to Kick or YouTube needs WebKitGTK 4.1 (<code>sudo apt install libwebkit2gtk-4.1-0</code> on Ubuntu and Debian). Everything else works without it.</p>
     </div>
@@ -212,18 +158,8 @@
 </main>
 
 <footer>
-  <div class="foot-top">
-    <a class="brand" href="./"><img src="img/logo.png" alt="" width="30" height="30">Yaperino</a>
-    <nav aria-label="Footer">
-      <a href="#download">Download</a>
-      <a href="changelog.html">Changelog</a>
-      <a href="privacy.html">Privacy</a>
-      <a href="https://github.com/XiSZ/yaperino">GitHub</a>
-      <a href="https://github.com/XiSZ/yaperino/issues">Issues</a>
-    </nav>
-  </div>
   <p>Yaperino is its own code, written in Rust with egui. It copies the look and behaviour of Chatterino, chatterino7, Moltorino and Chatty, and isn't affiliated with them or with Twitch, Kick, YouTube or TikTok.</p>
-  <p class="foot-base"><span>MIT licensed</span><span>No telemetry</span><span>Type set in Instrument Sans &amp; JetBrains Mono</span></p>
+  <p><a href="https://github.com/XiSZ/yaperino">Source on GitHub</a> · <a href="https://github.com/XiSZ/yaperino/issues">Issues</a> · <a href="changelog.html">Changelog</a> · <a href="privacy.html">Privacy</a> · <a href="https://github.com/XiSZ/yaperino/blob/main/LICENSE">MIT license</a></p>
 </footer>
 <script src="main.js"></script>
 </body>

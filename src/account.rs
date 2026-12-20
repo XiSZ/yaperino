@@ -97,8 +97,10 @@ impl std::fmt::Debug for Account {
 #[serde(default)]
 pub struct SavedDevice {
     pub client_id: String,
+    #[serde(with = "crate::secret")]
     pub token: String,
     /// Empty for pasted/manual logins (they can't be renewed; sign in again when they end).
+    #[serde(with = "crate::secret")]
     pub refresh: String,
     pub username: String,
     pub user_id: String,
@@ -312,6 +314,9 @@ pub fn device_refresh(saved: &SavedDevice) -> Result<SavedDevice, String> {
 /// renewed tokens even when a later step fails: Twitch's refresh token works only once, so
 /// losing the new one would sign the account out.
 pub fn from_device(saved: &mut SavedDevice) -> Result<Account, String> {
+    if !crate::secret::is_usable(&saved.token) || !crate::secret::is_usable(&saved.refresh) {
+        return Err("This sign-in was saved by another Windows user or PC; sign in again".into());
+    }
     let v = match validate(&saved.token) {
         Check::Valid(v) => v,
         Check::Invalid if saved.refresh.is_empty() => {

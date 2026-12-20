@@ -136,7 +136,7 @@ pub fn format_viewers(n: u64) -> String {
     let mut out = String::with_capacity(digits.len() + digits.len() / 3);
     let len = digits.len();
     for (i, ch) in digits.chars().enumerate() {
-        if i > 0 && (len - i) % 3 == 0 {
+        if i > 0 && (len - i).is_multiple_of(3) {
             out.push('.');
         }
         out.push(ch);
@@ -185,12 +185,20 @@ pub fn parse_iso8601(s: &str) -> Option<i64> {
     let days = era * 146097 + doe - 719468;
     let mut t = days * 86400 + h * 3600 + mi * 60 + sec;
     // optional offset after fractions
-    let rest = s[19..].trim_start_matches(|c: char| c == '.' || c.is_ascii_digit());
-    if rest.len() >= 6 && (rest.starts_with('+') || rest.starts_with('-')) {
-        let oh: i64 = rest[1..3].parse().unwrap_or(0);
-        let om: i64 = rest[rest.len() - 2..].parse().unwrap_or(0);
-        let off = oh * 3600 + om * 60;
-        t -= if rest.starts_with('+') { off } else { -off };
+    // .get: byte 19 may sit inside a non-ASCII char (slicing would panic)
+    let rest = s.get(19..).unwrap_or("");
+    let rest = rest.trim_start_matches(|c: char| c == '.' || c.is_ascii_digit());
+    // "+02:00" or "+0200"
+    let sign = match rest.as_bytes().first() {
+        Some(b'+') => 1,
+        Some(b'-') => -1,
+        _ => 0,
+    };
+    let digits = rest.get(1..).unwrap_or("").replacen(':', "", 1);
+    if sign != 0 && digits.len() == 4 && digits.bytes().all(|b| b.is_ascii_digit()) {
+        let oh: i64 = digits[..2].parse().unwrap_or(0);
+        let om: i64 = digits[2..].parse().unwrap_or(0);
+        t -= sign * (oh * 3600 + om * 60);
     }
     Some(t)
 }
@@ -215,5 +223,19 @@ mod tests {
         assert_eq!(parse_iso8601("1970-01-01T00:00:00Z"), Some(0));
         assert_eq!(parse_iso8601("2024-05-01T12:34:56Z"), Some(1714566896));
         assert_eq!(parse_iso8601("2024-05-01T12:34:56.123Z"), Some(1714566896));
+        assert_eq!(parse_iso8601("2024-05-01T14:34:56+02:00"), Some(1714566896));
+        assert_eq!(parse_iso8601("2024-05-01T14:34:56+0200"), Some(1714566896));
+        assert_eq!(
+            parse_iso8601("2024-05-01T10:34:56.5-02:00"),
+            Some(1714566896)
+        );
+    }
+
+    #[test]
+    fn iso_non_ascii_does_not_panic() {
+        assert_eq!(parse_iso8601("2024-05-01T12:34:56€"), Some(1714566896));
+        assert_eq!(parse_iso8601("2024-05-01T12:34:5€"), None);
+        assert_eq!(parse_iso8601("2024-05-01T12:34:56+€0"), Some(1714566896));
+        assert_eq!(parse_iso8601("2024-05-01T12:34:56+0€:00"), Some(1714566896));
     }
 }

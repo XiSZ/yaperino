@@ -143,6 +143,27 @@ struct State {
     color: Option<[u8; 3]>,
     badges: HashMap<String, Vec<(String, String)>>,
     display: Option<String>,
+    /// Twitch refused `auth`: read anonymously until a new Cmd::Auth arrives, instead of
+    /// retrying the bad token forever (a Disconnected line in every tab each time).
+    refused: bool,
+}
+
+impl State {
+    /// The sign-in to connect with (None: anonymous, read only).
+    fn login(&self) -> Option<&(String, String)> {
+        self.auth.as_ref().filter(|_| !self.refused)
+    }
+}
+
+/// The wait before the next connect after a failed session. A session that ran a while
+/// was a working connection that dropped: start again from the shortest wait.
+fn next_backoff(backoff: u64, ran: Duration) -> u64 {
+    let backoff = if ran > Duration::from_secs(60) {
+        0
+    } else {
+        backoff
+    };
+    (backoff * 2).clamp(2, 30)
 }
 
 fn worker(cmds: Receiver<Cmd>, ev: Sender<Event>, ctx: egui::Context) {
@@ -152,6 +173,7 @@ fn worker(cmds: Receiver<Cmd>, ev: Sender<Event>, ctx: egui::Context) {
         color: None,
         badges: HashMap::new(),
         display: None,
+        refused: false,
     };
     let emit = |e: Event| {
         let _ = ev.send(e);
@@ -170,12 +192,13 @@ fn worker(cmds: Receiver<Cmd>, ev: Sender<Event>, ctx: egui::Context) {
             emit(Event::All(ChatLine::System("Reconnecting...".into())));
             std::thread::sleep(Duration::from_secs(backoff));
         }
+        let started = Instant::now();
         match session(&mut st, &cmds, &emit) {
             Ok(Exit::Quit) => return,
             Ok(Exit::Reconnect) => backoff = 0,
             Err(e) => {
                 emit(Event::All(ChatLine::System(format!("Disconnected: {e}"))));
-                backoff = (backoff * 2).clamp(2, 30);
+                backoff = next_backoff(backoff, started.elapsed());
             }
         }
     }
@@ -189,7 +212,10 @@ fn apply_offline(st: &mut State, c: Cmd, emit: &impl Fn(Event)) {
         Cmd::Part(ch) => {
             st.channels.remove(&ch);
         }
-        Cmd::Auth(a) => st.auth = a,
+        Cmd::Auth(a) => {
+            st.auth = a;
+            st.refused = false;
+        }
         Cmd::Send(ch, _, _) => emit(Event::Line(
             ch,
             ChatLine::System("Not connected yet; message not sent.".into()),
@@ -290,7 +316,7 @@ fn session(st: &mut State, cmds: &Receiver<Cmd>, emit: &impl Fn(Event)) -> Resul
     let (mut ws, _) = tungstenite::connect(IRC_URL).map_err(|e| e.to_string())?;
     set_timeout(ws.get_ref());
     text(&mut ws, "CAP REQ :twitch.tv/tags twitch.tv/commands".into())?;
-    let me = match &st.auth {
+    let me = match st.login() {
         Some((login, token)) => {
             text(&mut ws, format!("PASS oauth:{token}"))?;
             text(&mut ws, format!("NICK {login}"))?;
@@ -337,8 +363,11 @@ fn session(st: &mut State, cmds: &Receiver<Cmd>, emit: &impl Fn(Event)) -> Resul
                     }
                 }
                 Ok(Cmd::Auth(a)) => {
-                    if a != st.auth {
+                    // after a refusal the app re-reads the sign-in: try it again even if
+                    // it's the same token (it may have been refreshed elsewhere)
+                    if a != st.auth || (st.refused && a.is_some()) {
                         st.auth = a;
+                        st.refused = false;
                         st.color = None;
                         st.display = None;
                         st.badges.clear();
@@ -441,6 +470,9 @@ fn session(st: &mut State, cmds: &Receiver<Cmd>, emit: &impl Fn(Event)) -> Resul
                     }
                     handle(raw, st, emit);
                     if control == Some(Control::AuthFailed) {
+                        // keep reading chat anonymously; the app re-reads the sign-in
+                        // (Event::AuthFailed) and a new Cmd::Auth tries it again
+                        st.refused = true;
                         emit(Event::AuthFailed);
                         return Err("Twitch refused the sign-in".into());
                     }
@@ -679,12 +711,15 @@ fn to_line(p: &Parsed<'_>) -> Option<(Option<String>, ChatLine)> {
             Some((ch, ChatLine::System(msg)))
         }
         "USERNOTICE" => {
-            let msg = tag(p.tags, "system-msg").map(unescape)?;
+            // Twitch documents system-msg on every USERNOTICE, but if one comes without it
+            // (or with it empty) the user's own text is still worth showing
+            let msg = tag(p.tags, "system-msg").map(unescape).unwrap_or_default();
             let extra = trailing(p.params);
-            let msg = if extra.is_empty() {
-                msg
-            } else {
-                format!("{msg} {extra}")
+            let msg = match (msg.is_empty(), extra.is_empty()) {
+                (true, true) => return None,
+                (false, true) => msg,
+                (true, false) => extra.to_string(),
+                (false, false) => format!("{msg} {extra}"),
             };
             Some((ch, ChatLine::System(msg)))
         }
@@ -798,10 +833,28 @@ pub fn clock_at(unix: i64) -> String {
     format!("{:02}:{:02}", d / 3600, d % 3600 / 60)
 }
 
-/// Local time offset in seconds, asked once from Windows (UTC elsewhere).
+/// Local time offset in seconds, asked again every few minutes so clock stamps follow a
+/// daylight saving change (or a new time zone) while the app runs.
 fn local_offset_seconds() -> i64 {
-    static OFFSET: std::sync::OnceLock<i64> = std::sync::OnceLock::new();
-    *OFFSET.get_or_init(windows_offset)
+    static OFFSET: std::sync::Mutex<Option<(Instant, i64)>> = std::sync::Mutex::new(None);
+    let mut cache = OFFSET.lock().unwrap_or_else(|e| e.into_inner());
+    cached_offset(&mut cache, Instant::now(), windows_offset)
+}
+
+/// The cached offset, or a fresh one from `ask` when it's older than 5 minutes.
+fn cached_offset(
+    cache: &mut Option<(Instant, i64)>,
+    now: Instant,
+    ask: impl FnOnce() -> i64,
+) -> i64 {
+    match *cache {
+        Some((at, off)) if now.duration_since(at) < Duration::from_secs(300) => off,
+        _ => {
+            let off = ask();
+            *cache = Some((now, off));
+            off
+        }
+    }
 }
 
 #[cfg(windows)]
@@ -838,6 +891,55 @@ fn windows_offset() -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn backoff_resets_after_a_long_session() {
+        assert_eq!(next_backoff(0, Duration::from_secs(1)), 2);
+        assert_eq!(next_backoff(16, Duration::from_secs(1)), 30);
+        assert_eq!(next_backoff(30, Duration::from_secs(61)), 2);
+    }
+
+    #[test]
+    fn refused_sign_in_reads_anonymously() {
+        let mut st = State {
+            channels: HashSet::new(),
+            auth: Some(("me".into(), "tok".into())),
+            color: None,
+            badges: HashMap::new(),
+            display: None,
+            refused: true,
+        };
+        assert!(st.login().is_none());
+        apply_offline(
+            &mut st,
+            Cmd::Auth(Some(("me".into(), "new".into()))),
+            &|_| {},
+        );
+        assert_eq!(st.login().map(|a| a.1.as_str()), Some("new"));
+    }
+
+    #[test]
+    fn offset_is_asked_again_after_five_minutes() {
+        let t0 = Instant::now();
+        let mut cache = None;
+        assert_eq!(cached_offset(&mut cache, t0, || 3600), 3600);
+        assert_eq!(
+            cached_offset(&mut cache, t0 + Duration::from_secs(60), || 7200),
+            3600
+        );
+        assert_eq!(
+            cached_offset(&mut cache, t0 + Duration::from_secs(301), || 7200),
+            7200
+        );
+    }
+
+    #[test]
+    fn usernotice_without_system_msg_keeps_the_text() {
+        let p = parse("@msg-id=announcement :tmi.twitch.tv USERNOTICE #c :hello all").unwrap();
+        assert!(matches!(to_line(&p), Some((_, ChatLine::System(m))) if m == "hello all"));
+        let p = parse("@msg-id=x;system-msg= :tmi.twitch.tv USERNOTICE #c").unwrap();
+        assert!(to_line(&p).is_none());
+    }
 
     #[test]
     fn only_twitchs_own_commands_drop_the_connection() {
@@ -912,6 +1014,7 @@ mod tests {
             color: None,
             badges: HashMap::new(),
             display: None,
+            refused: false,
         };
         let got = std::cell::RefCell::new(Vec::new());
         let emit = |e: Event| got.borrow_mut().push(e);

@@ -194,7 +194,7 @@ impl LiveApp {
                     .entry(ch.clone())
                     .or_insert_with(|| crate::modlog::load(&ch));
                 list.push(entry.clone());
-                crate::modlog::append(&ch, &entry, list);
+                crate::modlog::append(&ch, &entry);
                 crate::modlog::trim(list);
             }
             EsEvent::Notice(ch, text) => {

@@ -1921,7 +1921,7 @@ pub fn platform_badge(
                     ],
                     s,
                 );
-                painter.circle_stroke(c + off + Vec2::new(-1.0 * u, 2.4 * u), 1.8 * u, s);
+                painter.circle_stroke(c + off + Vec2::new(-u, 2.4 * u), 1.8 * u, s);
                 painter.line_segment(
                     [
                         c + off + Vec2::new(0.8 * u, -4.5 * u),

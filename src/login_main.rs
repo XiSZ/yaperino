@@ -11,6 +11,14 @@ pub const APP_ID: &str = "Yaperino";
 #[allow(dead_code)]
 #[path = "paths.rs"]
 mod paths;
+/// weblogin.rs asks `crate::secret::is_usable`. Here the cookies are only the fresh ones this
+/// window just made, on Linux where nothing is encrypted, so every value is usable (the real
+/// module, src/secret.rs, needs the main program's sign-in types).
+mod secret {
+    pub fn is_usable(_: &str) -> bool {
+        true
+    }
+}
 #[allow(dead_code)]
 #[path = "weblogin.rs"]
 mod weblogin;

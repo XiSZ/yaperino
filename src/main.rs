@@ -30,6 +30,7 @@ mod paths;
 mod platforms;
 mod plugins;
 mod rules;
+mod secret;
 mod spell;
 mod streamlink;
 mod style;
@@ -55,12 +56,9 @@ fn move_old_settings() {
     if new.exists() {
         return;
     }
-    for old_name in ["live-streams"] {
-        let old = appdata.join(old_name).join("data").join("app.ron");
-        if old.is_file() && std::fs::create_dir_all(&new_dir).is_ok() {
-            let _ = std::fs::copy(&old, &new);
-            return;
-        }
+    let old = appdata.join("live-streams").join("data").join("app.ron");
+    if old.is_file() && std::fs::create_dir_all(&new_dir).is_ok() {
+        let _ = std::fs::copy(&old, &new);
     }
 }
 

@@ -202,7 +202,7 @@ pub fn parse_duration(s: &str) -> Option<u64> {
         "w" => 604_800,
         _ => return None,
     };
-    let secs = n * mult;
+    let secs = n.checked_mul(mult)?;
     // Twitch allows 1 second to 2 weeks
     (1..=1_209_600).contains(&secs).then_some(secs)
 }
@@ -244,6 +244,10 @@ fn explain(status: u16, body: &str) -> String {
 
 /// Runs a moderation action in a channel (its Twitch id).
 pub fn run(auth: &ModAuth, broadcaster_id: &str, action: &ModAction) -> Result<(), String> {
+    // Helix deletes every message in the chat when message_id is left empty
+    if matches!(&action.kind, ModKind::Delete(id) if id.trim().is_empty()) {
+        return Err("no message to delete".into());
+    }
     let a = agent();
     let q = format!(
         "broadcaster_id={broadcaster_id}&moderator_id={}",
@@ -412,16 +416,21 @@ pub fn parse_command(text: &str) -> Option<Result<ModCommand, String>> {
         Some(u) => Some(Ok(f(u))),
         None => Some(Err(format!("Usage: {use_}"))),
     };
-    // "|"-separated parts, the last one a duration when it is one
+    // "|"-separated parts, the last one a duration when it is one with a unit ("60s", "2m"):
+    // a bare number like "2" is a choice
     let parts = |default_secs: u64| -> (Vec<String>, u64) {
         let mut p: Vec<String> = rest
             .split('|')
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
             .collect();
-        let secs = p.last().and_then(|l| parse_duration(l)).inspect(|_| {
-            p.pop();
-        });
+        let secs = p
+            .last()
+            .filter(|l| l.ends_with(|c: char| c.is_ascii_alphabetic()))
+            .and_then(|l| parse_duration(l))
+            .inspect(|_| {
+                p.pop();
+            });
         (p, secs.unwrap_or(default_secs))
     };
     Some(Ok(match cmd.as_str() {
@@ -434,6 +443,10 @@ pub fn parse_command(text: &str) -> Option<Result<ModCommand, String>> {
             let (secs, reason) = match parse_duration(first) {
                 Some(s) => (s, rest_words.next().unwrap_or("").trim().to_string()),
                 None if first.is_empty() => (600, String::new()),
+                // "3w", "5mins", "99999d": a bad duration, not the start of a reason
+                None if first.starts_with(|c: char| c.is_ascii_digit()) => {
+                    return usage("/timeout <user> [duration 1s-2w, e.g. 10m] [reason]")
+                }
                 None => (600, after_user.clone()),
             };
             ModCommand::Timeout { user, secs, reason }
@@ -469,8 +482,13 @@ pub fn parse_command(text: &str) -> Option<Result<ModCommand, String>> {
         "/followers" => ModCommand::Followers(Some(if rest.is_empty() {
             0
         } else {
-            match parse_duration(rest) {
-                Some(s) if s / 60 <= 129_600 => s / 60,
+            // a bare number is minutes, as in Chatterino
+            match rest
+                .parse::<u64>()
+                .ok()
+                .or_else(|| parse_duration(rest).map(|s| s / 60))
+            {
+                Some(m) if m <= 129_600 => m,
                 _ => return usage("/followers [duration, e.g. 10m, up to 3 months]"),
             }
         })),
@@ -1125,8 +1143,78 @@ mod tests {
         assert_eq!(parse_duration("2w"), Some(1_209_600));
         assert_eq!(parse_duration("3w"), None);
         assert_eq!(parse_duration("x"), None);
+        assert_eq!(parse_duration("99999999999999999999w"), None);
+        assert_eq!(parse_duration("9999999999999999w"), None);
         assert_eq!(duration_text(600), "10m");
         assert_eq!(duration_text(90), "90s");
+    }
+
+    #[test]
+    fn audit_command_fixes() {
+        let p = |t: &str| parse_command(t).map(|r| r.ok());
+        let err = |t: &str| matches!(parse_command(t), Some(Err(_)));
+        // /followers: a bare number is minutes
+        assert_eq!(
+            p("/followers 30"),
+            Some(Some(ModCommand::Followers(Some(30))))
+        );
+        assert_eq!(
+            p("/followers 1h"),
+            Some(Some(ModCommand::Followers(Some(60))))
+        );
+        assert_eq!(
+            p("/followers 0"),
+            Some(Some(ModCommand::Followers(Some(0))))
+        );
+        assert_eq!(
+            p("/followers 129600"),
+            Some(Some(ModCommand::Followers(Some(129_600))))
+        );
+        assert!(err("/followers 129601"));
+        // /timeout: a bad duration is an error, not a reason with 10 minutes
+        assert!(err("/timeout bob 3w"));
+        assert!(err("/timeout bob 5mins"));
+        assert!(err("/timeout bob 99999d"));
+        // /poll and /prediction: a bare number at the end is a choice
+        assert_eq!(
+            p("/poll Pick | 1 | 2"),
+            Some(Some(ModCommand::Poll {
+                title: "Pick".into(),
+                choices: vec!["1".into(), "2".into()],
+                secs: 60
+            }))
+        );
+        assert_eq!(
+            p("/prediction Who? | 1 | 2 | 60s"),
+            Some(Some(ModCommand::Prediction {
+                title: "Who?".into(),
+                outcomes: vec!["1".into(), "2".into()],
+                secs: 60
+            }))
+        );
+        assert_eq!(
+            p("/prediction Who? | 1 | 2"),
+            Some(Some(ModCommand::Prediction {
+                title: "Who?".into(),
+                outcomes: vec!["1".into(), "2".into()],
+                secs: 120
+            }))
+        );
+    }
+
+    #[test]
+    fn empty_delete_is_refused_before_any_request() {
+        let auth = ModAuth {
+            client_id: String::new(),
+            token: String::new(),
+            user_id: "1".into(),
+        };
+        let action = ModAction {
+            user: "bob".into(),
+            user_id: "2".into(),
+            kind: ModKind::Delete(String::new()),
+        };
+        assert!(run(&auth, "3", &action).is_err());
     }
 
     #[test]

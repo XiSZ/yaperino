@@ -520,13 +520,7 @@ pub fn load_kick_emotes(slug: &str) -> Vec<(String, Vec<Emote>)> {
                 .get("slug")
                 .or_else(|| s.get("name"))
                 .and_then(Value::as_str)
-                .map(|n| {
-                    if s.get("slug").is_some() {
-                        format!("Kick {n}")
-                    } else {
-                        format!("Kick {n}")
-                    }
-                })
+                .map(|n| format!("Kick {n}"))
                 .unwrap_or_else(|| "Kick".into());
             let emotes = s
                 .get("emotes")
