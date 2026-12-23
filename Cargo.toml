@@ -43,7 +43,7 @@ sha2 = "0.10"
 sha1 = "0.10"
 # the updater checks each new Yaperino.exe's ed25519 signature (ed25519-dalek: the widely
 # audited one, reuses sha2 already in the build)
-ed25519-dalek = { version = "2", default-features = false, features = ["std"] }
+ed25519-dalek = { version = "3", default-features = false, features = ["fast"] }
 # Chatterino-style plugins (Lua 5.4, compiled in)
 mlua = { version = "0.12", features = ["lua54", "vendored"] }
 # regex highlights, ignores and filters
