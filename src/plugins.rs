@@ -222,6 +222,11 @@ fn has(info: &PluginInfo, perm: &str) -> bool {
 
 /// The plugin's own data folder (Chatterino: <plugin>/data); files outside it are refused.
 fn resolve(data: &Path, rel: &str) -> Result<PathBuf, String> {
+    // Lua opens the name with C: it stops at a NUL, and on Windows reads non-ASCII bytes in
+    // another code page, so the file opened would not be the one checked here
+    if rel.contains('\0') || (cfg!(windows) && !rel.is_ascii()) {
+        return Err(format!("{rel}: plugins can't use this file name"));
+    }
     let p = Path::new(rel);
     if p.is_absolute()
         || p.components().any(|c| {
@@ -284,17 +289,33 @@ do
   _G.load = function(chunk, name, _, ...) return load(chunk, name, "t", ...) end
   dofile = nil; loadfile = nil
 end
--- the time limit's error must not be caught by the plugin, or a loop around pcall runs on
+-- the time limit's error must not be caught by the plugin, or a loop around pcall runs on.
+-- Everything used here is held locally, so a plugin can't replace it.
+-- shortcut: one slow C call (a catastrophic string.find pattern) still isn't interrupted;
+-- needs plugins off the UI thread if that ever matters
 do
-  local expired, pcall, xpcall, error = c2.__expired, pcall, xpcall, error
+  local expired, pcall, error = c2.__expired, pcall, error
+  local type, rawget, setmetatable = type, rawget, setmetatable
+  local pack, unpack = table.pack, table.unpack
   local load, resume, close = load, coroutine.resume, coroutine.close
   c2.__expired = nil
   local function check(ok, ...)
     if not ok and expired() then error("plugin took too long", 0) end
     return ok, ...
   end
-  _G.pcall = function(...) return check(pcall(...)) end
-  _G.xpcall = function(...) return check(xpcall(...)) end
+  local function safe(...) return check(pcall(...)) end
+  _G.pcall = safe
+  -- the handler runs after the call, where the time limit still counts
+  _G.xpcall = function(f, handler, ...)
+    local r = pack(safe(f, ...))
+    if r[1] then return unpack(r, 1, r.n) end
+    return false, handler(r[2])
+  end
+  -- __gc runs with the time limit switched off
+  _G.setmetatable = function(t, m)
+    if type(m) == "table" and rawget(m, "__gc") ~= nil then error("__gc isn't available", 2) end
+    return setmetatable(t, m)
+  end
   coroutine.resume = function(...) return check(resume(...)) end
   coroutine.close = function(...) return check(close(...)) end
   _G.load = function(...) return check(load(...)) end
@@ -306,6 +327,8 @@ do
   -- held here and taken off c2: a plugin that could replace it could open any file
   local open, lines, resolve, error = io.open, io.lines, c2.__resolve, error
   c2.__resolve = nil
+  -- nor may it give file handles its own __gc
+  getmetatable(io.stdout).__metatable = false
   io.open = function(p, mode)
     local abs, err = resolve(p, mode or "r")
     if not abs then return nil, err end
@@ -443,8 +466,8 @@ impl Plugins {
                     };
                     let text: Vec<String> = rest
                         .iter()
-                        .map(|v| v.to_string().unwrap_or_default())
-                        .collect();
+                        .map(|v| v.to_string())
+                        .collect::<mlua::Result<_>>()?;
                     l.borrow_mut()
                         .push(format!("[{id}] {lvl}: {}", text.join(" ")));
                     Ok(())
@@ -476,7 +499,7 @@ impl Plugins {
                 c2.set(
                     "__http",
                     lua.create_function(move |lua, req: Table| {
-                        let method = match req.get::<i64>("method").unwrap_or(0) {
+                        let method = match req.get::<Option<i64>>("method")?.unwrap_or(0) {
                             1 => "POST",
                             2 => "PUT",
                             3 => "DELETE",
@@ -484,10 +507,10 @@ impl Plugins {
                             _ => "GET",
                         };
                         let url: String = req.get("url")?;
-                        let payload: Option<String> = req.get("payload").ok().flatten();
-                        let timeout: u64 = req.get("timeout").unwrap_or(10_000);
+                        let payload: Option<String> = req.get("payload")?;
+                        let timeout: u64 = req.get::<Option<u64>>("timeout")?.unwrap_or(10_000);
                         let mut headers: Vec<(String, String)> = Vec::new();
-                        if let Ok(h) = req.get::<Table>("headers") {
+                        if let Some(h) = req.get::<Option<Table>>("headers")? {
                             for (k, v) in h.pairs::<String, String>().flatten() {
                                 headers.push((k, v));
                             }
@@ -765,6 +788,9 @@ mod tests {
             assert(t == "saved")
             assert(io.open("../escape.txt", "w") == nil, "no leaving the data folder")
             assert(io.popen == nil)
+            assert(getmetatable(io.stdout) == false, "file handles can't get a __gc")
+            assert(not pcall(setmetatable, {}, { __gc = true }), "no __gc")
+            assert(io.open("note.txt\0x", "r") == nil, "no NUL in names")
             assert(c2.__resolve == nil, "the file check can't be swapped out")
             c2.__resolve = function(p) return p end
             assert(io.open("../escape.txt", "w") == nil, "replacing it changes nothing")
@@ -798,8 +824,27 @@ mod tests {
         assert!(made);
         assert!(resolve(&dir.join("data"), "out/init.lua").is_err());
         assert!(resolve(&dir.join("data"), "note.txt").is_ok());
+        assert_eq!(
+            resolve(&dir.join("data"), "\u{e9}.txt").is_err(),
+            cfg!(windows)
+        );
         // remove the link itself first, so clean-up never follows it
         let _ = std::fs::remove_dir(&link).or_else(|_| std::fs::remove_file(&link));
+        // a data folder that is itself a link is refused
+        let linked = dir.join("linked");
+        std::fs::create_dir_all(&linked).unwrap();
+        #[cfg(windows)]
+        let made = std::process::Command::new(crate::paths::system32("cmd.exe"))
+            .args(["/C", "mklink", "/J"])
+            .args([&linked.join("data"), &dir])
+            .output()
+            .is_ok_and(|o| o.status.success());
+        #[cfg(unix)]
+        let made = std::os::unix::fs::symlink(&dir, linked.join("data")).is_ok();
+        assert!(made);
+        assert!(resolve(&linked.join("data"), "init.lua").is_err());
+        let _ = std::fs::remove_dir(linked.join("data"))
+            .or_else(|_| std::fs::remove_file(linked.join("data")));
         let out = p.poll();
         assert_eq!(out, vec![Out::System("chan".into(), "later ran".into())]);
         let _ = std::fs::remove_dir_all(&dir);
@@ -839,12 +884,30 @@ mod tests {
             c2.register_command("/load", function()
                 while true do load(function() while true do end end) end
             end)
+            c2.register_command("/log", function()
+                local x = setmetatable({}, { __tostring = function() while true do end end })
+                while true do c2.log(c2.LogLevel.Info, x) end
+            end)
+            c2.register_command("/xpcall", function()
+                while true do xpcall(error, function() while true do end end) end
+            end)
+            c2.register_command("/close", function()
+                while true do
+                    local co = coroutine.create(function()
+                        local x <close> = setmetatable({}, { __close = function() while true do end end })
+                        coroutine.yield()
+                    end)
+                    coroutine.resume(co)
+                    coroutine.close(co)
+                end
+            end)
             c2.register_command("/ok", function(ctx) ctx.channel:add_system_message("fine") end)
             "#,
         )
         .unwrap();
         p.load(&info).unwrap();
-        for cmd in ["/spin", "/co", "/err", "/load"] {
+        let loops = ["/spin", "/co", "/err", "/load", "/log", "/xpcall", "/close"];
+        for cmd in loops {
             let t = Instant::now();
             let out = p.run_command(cmd, "chan").unwrap();
             assert!(

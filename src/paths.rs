@@ -51,6 +51,12 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
+    fn windows_tools_are_full_paths() {
+        assert!(system32("reg.exe").is_absolute() && system32("reg.exe").is_file());
+    }
+
+    #[cfg(windows)]
+    #[test]
     fn windows_paths_are_unchanged() {
         let appdata = PathBuf::from(std::env::var_os("APPDATA").unwrap());
         let local = PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap());

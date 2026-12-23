@@ -982,6 +982,14 @@ mod tests {
         )
         .unwrap();
         let lines = read_logs(&dir, "chan", "alice", 3, 10);
+        // a full path as the channel name must not leave the log folder
+        std::fs::write(
+            dir.join(format!("chan-{}.log", today.format("%Y-%m-%d"))),
+            "[10:00] alice: outside\n",
+        )
+        .unwrap();
+        let outside = dir.join("chan").to_string_lossy().into_owned();
+        assert!(read_logs(&dir.join("none"), &outside, "alice", 3, 10).is_empty());
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(lines.len(), 2);
         assert!(lines[0].ends_with("[10:00] alice: first"));

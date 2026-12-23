@@ -177,16 +177,8 @@ pub fn uninstall() -> Result<(), String> {
     if let Some(dir) = install_dir().filter(|d| d.is_dir()) {
         if running_installed() {
             // the running copy can't delete itself: a hidden helper waits, then removes the folder
-            let _ = no_window(Command::new(crate::paths::system32("cmd.exe")).args([
-                "/C",
-                &format!(
-                    "ping -n 3 127.0.0.1 >nul & rmdir /s /q \"{}\"",
-                    dir.display()
-                ),
-            ]))
-            // so `ping` is found here first, and the helper doesn't sit in the folder it removes
-            .current_dir(crate::paths::system32(""))
-            .spawn();
+            #[cfg(windows)]
+            let _ = remove_later(&dir).spawn();
         } else {
             let _ = std::fs::remove_dir_all(&dir);
         }
@@ -194,9 +186,34 @@ pub fn uninstall() -> Result<(), String> {
     Ok(())
 }
 
+/// A hidden helper that waits about two seconds, then removes `dir`.
+#[cfg(windows)]
+fn remove_later(dir: &std::path::Path) -> Command {
+    use std::os::windows::process::CommandExt;
+    let mut cmd = Command::new(crate::paths::system32("cmd.exe"));
+    // raw: cmd doesn't understand the \" that `args` would put around the path
+    cmd.arg("/C").raw_arg(format!(
+        "ping -n 3 127.0.0.1 >nul & rmdir /s /q \"{}\"",
+        dir.display()
+    ));
+    // so `ping` is found here first, and the helper doesn't sit in the folder it removes
+    cmd.current_dir(crate::paths::system32(""));
+    no_window(&mut cmd);
+    cmd
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn the_uninstall_helper_removes_a_folder() {
+        let dir = std::env::temp_dir().join(format!("yaperino un test {}", std::process::id()));
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        assert!(remove_later(&dir).status().unwrap().success());
+        assert!(!dir.exists());
+    }
 
     #[test]
     fn apps_list_entry() {

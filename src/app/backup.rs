@@ -25,7 +25,10 @@ fn without_sign_ins(s: &Settings) -> Settings {
     s.youtube = Default::default();
     s.kick = Default::default();
     s.deepl_key.clear();
-    s.uploader_headers.clear(); // can hold an API key
+    // these can hold an API key or token; a restore keeps the ones in use anyway
+    s.uploader_headers.clear();
+    s.uploader_url.clear();
+    s.streamlink.extra_args.clear();
     s
 }
 
@@ -46,8 +49,7 @@ pub fn from_backup(current: &Settings, text: &str) -> Result<Settings, String> {
     s.kick = current.kick.clone();
     s.deepl_key = current.deepl_key.clone();
     // never taken from a file: what runs, and where data goes
-    s.streamlink.path = current.streamlink.path.clone();
-    s.streamlink.extra_args = current.streamlink.extra_args.clone();
+    s.streamlink = current.streamlink.clone(); // the quality is an argument too
     s.custom_player = current.custom_player.clone();
     s.log_dir = current.log_dir.clone();
     s.uploader_enabled = current.uploader_enabled;
@@ -145,6 +147,13 @@ mod tests {
             custom_player: "theirs:".into(),
             log_dir: r"\\host\share".into(),
             plugins_enabled: true,
+            enabled_plugins: vec!["theirs".into()],
+            uploader_enabled: true,
+            streamlink: crate::streamlink::StreamlinkSettings {
+                path: "theirs.exe".into(),
+                quality: "--plugin-dir=theirs".into(),
+                extra_args: "--http-header=Authorization=stream-secret".into(),
+            },
             bold_names: !defaults.bold_names,
             ..defaults
         };
@@ -155,6 +164,7 @@ mod tests {
             "yt-secret",
             "deepl-secret",
             "upload-secret",
+            "stream-secret",
         ] {
             assert!(!text.contains(secret), "{secret} is in the backup");
         }
@@ -169,6 +179,11 @@ mod tests {
         assert_eq!(restored.custom_player, other.custom_player);
         assert_eq!(restored.log_dir, other.log_dir);
         assert_eq!(restored.plugins_enabled, other.plugins_enabled);
+        assert_eq!(restored.enabled_plugins, other.enabled_plugins);
+        assert_eq!(restored.uploader_enabled, other.uploader_enabled);
+        assert_eq!(restored.streamlink.path, other.streamlink.path);
+        assert_eq!(restored.streamlink.quality, other.streamlink.quality);
+        assert_eq!(restored.streamlink.extra_args, other.streamlink.extra_args);
         assert_eq!(restored.kick.token, "other-kick");
         assert_eq!(restored.twitch_client_id, "other-id");
         assert_eq!(restored.deepl_key, "other-deepl");

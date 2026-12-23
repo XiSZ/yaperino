@@ -81,10 +81,12 @@ pub fn args(settings: &StreamlinkSettings, url: &str) -> Vec<String> {
         .map(String::from)
         .collect();
     a.push(url.to_string());
-    a.push(if settings.quality.trim().is_empty() {
+    // a "quality" starting with - would be read as an option (--plugin-dir runs code)
+    let quality = settings.quality.trim();
+    a.push(if quality.is_empty() || quality.starts_with('-') {
         "best".into()
     } else {
-        settings.quality.trim().to_string()
+        quality.to_string()
     });
     a
 }
@@ -193,6 +195,15 @@ pub fn version(settings: &StreamlinkSettings) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn quality_is_never_an_option() {
+        let s = StreamlinkSettings {
+            quality: "--plugin-dir=x".into(),
+            ..Default::default()
+        };
+        assert_eq!(args(&s, "https://x").last().unwrap(), "best");
+    }
 
     #[test]
     fn urls_and_args() {
