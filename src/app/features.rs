@@ -68,7 +68,7 @@ pub fn human_size(n: u64) -> String {
 }
 
 /// A file or folder name made safe (channel keys like kick:name or youtube:@x).
-fn safe_name(s: &str) -> String {
+pub(super) fn safe_name(s: &str) -> String {
     s.chars()
         .map(|c| {
             if c.is_alphanumeric() || c == '_' || c == '-' || c == '@' {
@@ -108,7 +108,7 @@ pub fn register_app_id() {
             ("DisplayName", crate::APP_ID.to_string()),
             ("IconUri", png.display().to_string()),
         ] {
-            let mut cmd = std::process::Command::new("reg");
+            let mut cmd = std::process::Command::new(crate::paths::system32("reg.exe"));
             cmd.args(["add", &key, "/v", name, "/t", "REG_SZ", "/d", &value, "/f"]);
             use std::os::windows::process::CommandExt;
             cmd.creation_flags(0x0800_0000);
@@ -290,7 +290,7 @@ pub const RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
 
 /// Start with Windows (HKCU Run key), pointing at the installed Yaperino.
 pub fn set_start_with_windows(on: bool) -> Result<(), String> {
-    let mut cmd = std::process::Command::new("reg");
+    let mut cmd = std::process::Command::new(crate::paths::system32("reg.exe"));
     if on {
         let exe = crate::install::installed_exe()
             .filter(|p| p.is_file())

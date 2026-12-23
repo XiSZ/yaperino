@@ -813,7 +813,9 @@ fn sample_profile(name: &str) -> Profile {
 /// A user's lines from the chat logs of the last `days` days (`<dir>/<channel>/<channel>-
 /// <date>.log`, see features::log_line), oldest first, at most `max`, with the date in front.
 pub fn read_logs(dir: &Path, channel: &str, name: &str, days: i64, max: usize) -> Vec<String> {
-    let folder = dir.join(channel);
+    // the same name log_line writes under; also keeps a crafted name inside the log folder
+    let channel = super::features::safe_name(channel);
+    let folder = dir.join(&channel);
     let today = chrono::Local::now().date_naive();
     let mut out = Vec::new();
     for back in (0..days).rev() {

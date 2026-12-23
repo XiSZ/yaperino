@@ -238,7 +238,19 @@ fn resolve(data: &Path, rel: &str) -> Result<PathBuf, String> {
         ));
     }
     let _ = std::fs::create_dir_all(data);
-    Ok(data.join(p))
+    let full = data.join(p);
+    // nor through a junction or symlink that came with the plugin's folder
+    let linked = data.symlink_metadata().map_or(true, |m| m.is_symlink());
+    let real = full
+        .ancestors()
+        .find(|a| a.symlink_metadata().is_ok())
+        .and_then(|a| a.canonicalize().ok());
+    match (data.canonicalize(), real) {
+        (Ok(home), Some(real)) if !linked && real.starts_with(&home) => Ok(full),
+        _ => Err(format!(
+            "{rel}: plugins can only use files in their data folder"
+        )),
+    }
 }
 
 /// Lua part of the API: Chatterino's HTTPRequest object and the sandboxed io functions.
@@ -274,7 +286,8 @@ do
 end
 -- the time limit's error must not be caught by the plugin, or a loop around pcall runs on
 do
-  local expired, pcall, xpcall, resume = c2.__expired, pcall, xpcall, coroutine.resume
+  local expired, pcall, xpcall, error = c2.__expired, pcall, xpcall, error
+  local load, resume, close = load, coroutine.resume, coroutine.close
   c2.__expired = nil
   local function check(ok, ...)
     if not ok and expired() then error("plugin took too long", 0) end
@@ -283,19 +296,23 @@ do
   _G.pcall = function(...) return check(pcall(...)) end
   _G.xpcall = function(...) return check(xpcall(...)) end
   coroutine.resume = function(...) return check(resume(...)) end
+  coroutine.close = function(...) return check(close(...)) end
+  _G.load = function(...) return check(load(...)) end
 end
 "#;
 
 const PRELUDE_IO: &str = r#"
 do
-  local open, lines = io.open, io.lines
+  -- held here and taken off c2: a plugin that could replace it could open any file
+  local open, lines, resolve, error = io.open, io.lines, c2.__resolve, error
+  c2.__resolve = nil
   io.open = function(p, mode)
-    local abs, err = c2.__resolve(p, mode or "r")
+    local abs, err = resolve(p, mode or "r")
     if not abs then return nil, err end
     return open(abs, mode)
   end
   io.lines = function(p, ...)
-    local abs, err = c2.__resolve(p, "r")
+    local abs, err = resolve(p, "r")
     if not abs then error(err) end
     return lines(abs, ...)
   end
@@ -748,6 +765,9 @@ mod tests {
             assert(t == "saved")
             assert(io.open("../escape.txt", "w") == nil, "no leaving the data folder")
             assert(io.popen == nil)
+            assert(c2.__resolve == nil, "the file check can't be swapped out")
+            c2.__resolve = function(p) return p end
+            assert(io.open("../escape.txt", "w") == nil, "replacing it changes nothing")
             assert(not pcall(function() c2.HTTPRequest.create(c2.HTTPMethod.Get, "https://example.com") end), "no Network permission")
             assert(c2.__http == nil, "no way around the Network permission")
             assert(dofile == nil and loadfile == nil, "no reading files outside data")
@@ -764,6 +784,22 @@ mod tests {
         p.load(&info).unwrap();
         assert!(dir.join("data").join("note.txt").is_file());
         assert!(!dir.join("escape.txt").exists());
+
+        // a link inside data must not lead out of it
+        let link = dir.join("data").join("out");
+        #[cfg(windows)]
+        let made = std::process::Command::new(crate::paths::system32("cmd.exe"))
+            .args(["/C", "mklink", "/J"])
+            .args([&link, &dir])
+            .output()
+            .is_ok_and(|o| o.status.success());
+        #[cfg(unix)]
+        let made = std::os::unix::fs::symlink(&dir, &link).is_ok();
+        assert!(made);
+        assert!(resolve(&dir.join("data"), "out/init.lua").is_err());
+        assert!(resolve(&dir.join("data"), "note.txt").is_ok());
+        // remove the link itself first, so clean-up never follows it
+        let _ = std::fs::remove_dir(&link).or_else(|_| std::fs::remove_file(&link));
         let out = p.poll();
         assert_eq!(out, vec![Out::System("chan".into(), "later ran".into())]);
         let _ = std::fs::remove_dir_all(&dir);
@@ -796,12 +832,19 @@ mod tests {
             c2.register_command("/co", function()
                 while true do coroutine.resume(coroutine.create(function() while true do end end)) end
             end)
+            c2.register_command("/err", function()
+                error = function() end
+                while true do pcall(function() while true do end end) end
+            end)
+            c2.register_command("/load", function()
+                while true do load(function() while true do end end) end
+            end)
             c2.register_command("/ok", function(ctx) ctx.channel:add_system_message("fine") end)
             "#,
         )
         .unwrap();
         p.load(&info).unwrap();
-        for cmd in ["/spin", "/co"] {
+        for cmd in ["/spin", "/co", "/err", "/load"] {
             let t = Instant::now();
             let out = p.run_command(cmd, "chan").unwrap();
             assert!(

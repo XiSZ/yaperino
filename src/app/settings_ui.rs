@@ -3160,7 +3160,7 @@ fn windows_version() -> String {
     static V: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     V.get_or_init(|| {
         let q = |name: &str| -> String {
-            let mut cmd = std::process::Command::new("reg");
+            let mut cmd = std::process::Command::new(crate::paths::system32("reg.exe"));
             cmd.args([
                 "query",
                 r"HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion",
@@ -3411,7 +3411,7 @@ impl LiveApp {
         let auto = &mut self.settings.auto_backup;
         let import = &mut self.settings_ui.backup_import;
         about_box(ui, "Settings backup", |ui| {
-            ui.label("Back up your settings, or go back to an earlier backup. Backups never hold sign-ins: your accounts stay as they are.");
+            ui.label("Back up your settings, or go back to an earlier backup. Backups never hold sign-ins: your accounts stay as they are. Restoring also keeps this PC's Streamlink, player, log folder, image uploader and plugin settings.");
             ui.checkbox(
                 auto,
                 "Back up automatically once a day (the last 10 are kept)",

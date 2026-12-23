@@ -48,7 +48,7 @@ pub fn shortcut() -> Option<PathBuf> {
 /// Installed for this user (the copy and its Apps list entry are there).
 pub fn is_installed() -> bool {
     installed_exe().is_some_and(|p| p.is_file())
-        && no_window(Command::new("reg").args(["query", UNINSTALL_KEY]))
+        && no_window(Command::new(crate::paths::system32("reg.exe")).args(["query", UNINSTALL_KEY]))
             .output()
             .map(|o| o.status.success())
             .unwrap_or(false)
@@ -120,12 +120,12 @@ pub fn install() -> Result<String, String> {
         ps_quote(&dir.to_string_lossy()),
         ps_quote(&format!("{},0", exe.to_string_lossy())),
     );
-    let ok = no_window(Command::new("powershell").args([
-        "-NoProfile",
-        "-NonInteractive",
-        "-Command",
-        &script,
-    ]))
+    let ok = no_window(
+        Command::new(crate::paths::system32(
+            r"WindowsPowerShell\v1.0\powershell.exe",
+        ))
+        .args(["-NoProfile", "-NonInteractive", "-Command", &script]),
+    )
     .status()
     .map(|s| s.success())
     .unwrap_or(false);
@@ -138,7 +138,7 @@ pub fn install() -> Result<String, String> {
     for (name, kind, data) in
         registry_values(&dir.to_string_lossy(), &exe.to_string_lossy(), size_kb)
     {
-        let ok = no_window(Command::new("reg").args([
+        let ok = no_window(Command::new(crate::paths::system32("reg.exe")).args([
             "add",
             UNINSTALL_KEY,
             "/v",
@@ -168,17 +168,24 @@ pub fn uninstall() -> Result<(), String> {
     if let Some(l) = shortcut() {
         let _ = std::fs::remove_file(l);
     }
-    let _ = no_window(Command::new("reg").args(["delete", UNINSTALL_KEY, "/f"])).status();
+    let _ = no_window(Command::new(crate::paths::system32("reg.exe")).args([
+        "delete",
+        UNINSTALL_KEY,
+        "/f",
+    ]))
+    .status();
     if let Some(dir) = install_dir().filter(|d| d.is_dir()) {
         if running_installed() {
             // the running copy can't delete itself: a hidden helper waits, then removes the folder
-            let _ = no_window(Command::new("cmd").args([
+            let _ = no_window(Command::new(crate::paths::system32("cmd.exe")).args([
                 "/C",
                 &format!(
                     "ping -n 3 127.0.0.1 >nul & rmdir /s /q \"{}\"",
                     dir.display()
                 ),
             ]))
+            // so `ping` is found here first, and the helper doesn't sit in the folder it removes
+            .current_dir(crate::paths::system32(""))
             .spawn();
         } else {
             let _ = std::fs::remove_dir_all(&dir);

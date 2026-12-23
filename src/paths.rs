@@ -37,6 +37,14 @@ pub fn app_dir_or_here() -> PathBuf {
     app_dir().unwrap_or_else(|| PathBuf::from(crate::APP_ID))
 }
 
+/// A tool in Windows' System32 by full path: started by name alone, a file of that name
+/// planted next to a portable Yaperino.exe (in Downloads, say) would run instead.
+pub fn system32(exe: &str) -> std::path::PathBuf {
+    std::path::PathBuf::from(std::env::var_os("WINDIR").unwrap_or_else(|| r"C:\Windows".into()))
+        .join("System32")
+        .join(exe)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

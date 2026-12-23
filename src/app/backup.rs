@@ -1,7 +1,9 @@
 //! Moltorino's Settings Manager: back up the settings to a file, restore one, and a
 //! automatic daily backup (the last 10 are kept). Backups never hold sign-ins: Twitch
-//! accounts, the Twitch Client ID, Kick and YouTube sign-ins and the DeepL key are left out,
-//! and a restore keeps the ones in use. A child of `app`.
+//! accounts, the Twitch Client ID, Kick and YouTube sign-ins, the DeepL key and the image
+//! uploader's headers are left out, and a restore keeps the ones in use. A restore also keeps
+//! this PC's programs, log folder, image uploader and plugin switches: a backup file from
+//! someone else must not be able to run a program or send data away. A child of `app`.
 
 use super::*;
 
@@ -23,6 +25,7 @@ fn without_sign_ins(s: &Settings) -> Settings {
     s.youtube = Default::default();
     s.kick = Default::default();
     s.deepl_key.clear();
+    s.uploader_headers.clear(); // can hold an API key
     s
 }
 
@@ -42,6 +45,19 @@ pub fn from_backup(current: &Settings, text: &str) -> Result<Settings, String> {
     s.youtube = current.youtube.clone();
     s.kick = current.kick.clone();
     s.deepl_key = current.deepl_key.clone();
+    // never taken from a file: what runs, and where data goes
+    s.streamlink.path = current.streamlink.path.clone();
+    s.streamlink.extra_args = current.streamlink.extra_args.clone();
+    s.custom_player = current.custom_player.clone();
+    s.log_dir = current.log_dir.clone();
+    s.uploader_enabled = current.uploader_enabled;
+    s.uploader_url = current.uploader_url.clone();
+    s.uploader_field = current.uploader_field.clone();
+    s.uploader_headers = current.uploader_headers.clone();
+    s.uploader_link = current.uploader_link.clone();
+    s.uploader_delete = current.uploader_delete.clone();
+    s.plugins_enabled = current.plugins_enabled;
+    s.enabled_plugins = current.enabled_plugins.clone();
     Ok(s)
 }
 
@@ -124,11 +140,22 @@ mod tests {
                 ..Default::default()
             },
             deepl_key: "deepl-secret:fx".into(),
+            uploader_headers: "Key: upload-secret".into(),
+            uploader_url: "https://example.com/theirs".into(),
+            custom_player: "theirs:".into(),
+            log_dir: r"\\host\share".into(),
+            plugins_enabled: true,
             bold_names: !defaults.bold_names,
             ..defaults
         };
         let text = to_backup(&mine).unwrap();
-        for secret in ["my-client-id", "kick-secret", "yt-secret", "deepl-secret"] {
+        for secret in [
+            "my-client-id",
+            "kick-secret",
+            "yt-secret",
+            "deepl-secret",
+            "upload-secret",
+        ] {
             assert!(!text.contains(secret), "{secret} is in the backup");
         }
         // restoring into other settings: their sign-ins stay, the rest comes from the backup
@@ -138,6 +165,10 @@ mod tests {
         other.deepl_key = "other-deepl".into();
         let restored = from_backup(&other, &text).unwrap();
         assert_eq!(restored.bold_names, mine.bold_names);
+        assert_eq!(restored.uploader_url, other.uploader_url);
+        assert_eq!(restored.custom_player, other.custom_player);
+        assert_eq!(restored.log_dir, other.log_dir);
+        assert_eq!(restored.plugins_enabled, other.plugins_enabled);
         assert_eq!(restored.kick.token, "other-kick");
         assert_eq!(restored.twitch_client_id, "other-id");
         assert_eq!(restored.deepl_key, "other-deepl");
