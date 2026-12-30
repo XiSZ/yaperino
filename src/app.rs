@@ -387,6 +387,9 @@ enum SideMsg {
     History(String, Vec<ChatLine>),
     YouTubeSignedIn(Result<crate::youtube_auth::YouTubeSaved, String>),
     KickSignedIn(Result<crate::kick_auth::KickSaved, String>),
+    /// Sending a message renewed the Kick sign-in: the refresh token that used up, and the new
+    /// sign-in.
+    KickRenewed(String, crate::kick_auth::KickSaved),
     KickEmotes(String, Vec<(String, Vec<emotes::Emote>)>),
     /// A message translation came back (or failed).
     Translated(translate::Request, Result<translate::Translation, String>),
@@ -2026,6 +2029,13 @@ impl LiveApp {
                         }
                     }
                 }
+                SideMsg::KickRenewed(used, saved) => {
+                    // not after signing out, or in again, meanwhile
+                    if self.settings.kick.refresh == used {
+                        self.settings.kick = saved;
+                        self.save_now = true;
+                    }
+                }
                 SideMsg::KickEmotes(g, sets) => {
                     self.emotes.kick_sets.insert(g, sets);
                 }
@@ -2226,7 +2236,7 @@ impl LiveApp {
                     let r = crate::kick_auth::fresh(&saved).and_then(|s| {
                         // keep renewed tokens even if sending fails: the old ones are spent
                         if s != saved {
-                            let _ = tx.send(SideMsg::KickSignedIn(Ok(s.clone())));
+                            let _ = tx.send(SideMsg::KickRenewed(saved.refresh.clone(), s.clone()));
                         }
                         platforms::kick_send(&s.token, uid, &text)
                     });

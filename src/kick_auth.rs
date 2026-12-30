@@ -279,8 +279,32 @@ pub fn sign_in(
     Ok(saved)
 }
 
-/// A usable token: renewed with the refresh token when it has ended.
+/// The last renewal: the refresh token it used up, and the sign-in it gave.
+type Renewed = Option<(String, KickSaved)>;
+
+/// A usable token: renewed with the refresh token when it has ended. One renewal at a time: a
+/// refresh token works once, so a second message sent meanwhile must wait for the new one.
 pub fn fresh(saved: &KickSaved) -> Result<KickSaved, String> {
+    static LAST: std::sync::Mutex<Renewed> = std::sync::Mutex::new(None);
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    fresh_from(&mut last, saved, |s| {
+        post_form(
+            TOKEN,
+            &form(&[
+                ("grant_type", "refresh_token"),
+                ("client_id", &s.client_id),
+                ("client_secret", &s.client_secret),
+                ("refresh_token", &s.refresh),
+            ]),
+        )
+    })
+}
+
+fn fresh_from(
+    last: &mut Renewed,
+    saved: &KickSaved,
+    renew: impl FnOnce(&KickSaved) -> Result<Value, String>,
+) -> Result<KickSaved, String> {
     let mut s = saved.clone();
     if s.token.is_empty() {
         return Err("Not signed in to Kick".into());
@@ -299,16 +323,15 @@ pub fn fresh(saved: &KickSaved) -> Result<KickSaved, String> {
     if s.refresh.is_empty() {
         return Err("The Kick sign-in has ended; sign in again".into());
     }
-    let v = post_form(
-        TOKEN,
-        &form(&[
-            ("grant_type", "refresh_token"),
-            ("client_id", &s.client_id),
-            ("client_secret", &s.client_secret),
-            ("refresh_token", &s.refresh),
-        ]),
-    )?;
+    if let Some((_, new)) = last.as_ref().filter(|(used, _)| *used == s.refresh) {
+        s = new.clone();
+        if crate::model::now_unix() < s.expires_at {
+            return Ok(s);
+        }
+    }
+    let v = renew(&s)?;
     take_tokens(&mut s, &v);
+    *last = Some((saved.refresh.clone(), s.clone()));
     Ok(s)
 }
 
@@ -323,6 +346,24 @@ mod tests {
         )
         .unwrap();
         assert_eq!(super::followed_slugs(&v), vec!["limonify", "other"]);
+    }
+
+    #[test]
+    fn a_used_refresh_token_is_never_sent_twice() {
+        let old = KickSaved {
+            token: "t1".into(),
+            refresh: "r1".into(),
+            ..Default::default()
+        };
+        let mut last = None;
+        let first = fresh_from(&mut last, &old, |_| {
+            Ok(serde_json::json!({"access_token": "t2", "refresh_token": "r2"}))
+        })
+        .unwrap();
+        assert_eq!((&*first.token, &*first.refresh), ("t2", "r2"));
+        // a second message that still carries the old sign-in
+        let second = fresh_from(&mut last, &old, |_| panic!("asked Kick again")).unwrap();
+        assert!(second == first);
     }
 
     #[test]
