@@ -544,7 +544,9 @@ const EMOJIS: [(&str, &str); 96] = [
 fn emoji_grid(ui: &mut egui::Ui, list: &[&(&str, &str)], act: &mut MainActions) {
     ui.vertical_centered(|ui| ui.label(egui::RichText::new("Emojis").strong()));
     ui.with_layout(
-        egui::Layout::left_to_right(egui::Align::Center)
+        // Top, not centre: a centred wrapping row takes the whole height left, so the
+        // rows drift far apart.
+        egui::Layout::left_to_right(egui::Align::Min)
             .with_main_wrap(true)
             .with_main_align(egui::Align::Center),
         |ui| {
