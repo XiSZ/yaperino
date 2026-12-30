@@ -1,7 +1,7 @@
 //! Kick and YouTube chat for a tab, next to its Twitch chat (read only here;
 //! Kick sending goes through platforms::kick_send).
 //!
-//! - Kick: Pusher websocket `wss://ws-us2.pusher.com/app/32cbd69e4b950bf97679`,
+//! - Kick: the Centrifugo or Pusher websocket that `platforms::kick_realtime` names,
 //!   channel `chatrooms.{id}.v2`, event `App\Events\ChatMessageEvent`; emotes are
 //!   `[emote:ID:NAME]` in the text (Moltorino ws/KickPusherManager.cpp, KickChatServer.cpp).
 //! - YouTube: the popout chat page gives a continuation; then
@@ -17,8 +17,6 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tungstenite::Message;
 
-pub const KICK_PUSHER: &str =
-    "wss://ws-us2.pusher.com/app/32cbd69e4b950bf97679?protocol=7&client=js&version=8.4.0&flash=false";
 const UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36";
 
 /// Stops its thread when dropped.
@@ -125,9 +123,8 @@ pub fn kick(
                 Ok(crate::platforms::KickRealtime::Pusher(url)) => {
                     pusher_session(&group, &url, chatroom_id, &stop2, &mut told, &emit)
                 }
-                Err(_) => {
-                    pusher_session(&group, KICK_PUSHER, chatroom_id, &stop2, &mut told, &emit)
-                }
+                // not a guessed server: joined there, the chat could stay empty without an error
+                Err(e) => Err(e),
             };
             if let Err(e) = result {
                 if is_news(&mut told, &e) {
