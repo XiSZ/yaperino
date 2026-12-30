@@ -41,6 +41,17 @@ pub struct UserCard {
     names_rx: Option<Receiver<Result<Vec<crate::namehistory::OldName>, String>>>,
 }
 
+impl UserCard {
+    /// Their Twitch login: the profile's, since a display name can be in other letters
+    /// (Japanese, say); until it's loaded, the name in chat.
+    fn login(&self) -> String {
+        match &self.profile {
+            Some(Ok(p)) if !p.login.is_empty() => p.login.clone(),
+            _ => self.name.to_lowercase(),
+        }
+    }
+}
+
 /// A Twitch profile, from Twitch's API (signed in) or api.ivr.fi.
 #[derive(Clone, Default, Debug)]
 pub struct Profile {
@@ -95,7 +106,7 @@ impl LiveApp {
             start_names(&mut card, &user.user_id, &self.ctx);
             let (tx, rx) = std::sync::mpsc::channel();
             card.rx = Some(rx);
-            let login = user.name.to_lowercase();
+            let who = twitch_user_query(&user.user_id, &user.name);
             let channel_id = channel.as_ref().and_then(|c| self.rooms.get(c).cloned());
             let auth = self
                 .account
@@ -103,7 +114,7 @@ impl LiveApp {
                 .map(|a| (a.client_id.clone(), a.token.clone()));
             let ctx = self.ctx.clone();
             std::thread::spawn(move || {
-                let _ = tx.send(load_profile(&login, channel_id.as_deref(), auth));
+                let _ = tx.send(load_profile(&who, channel_id.as_deref(), auth));
                 ctx.request_repaint();
             });
         }
@@ -449,7 +460,7 @@ impl LiveApp {
                                 .on_hover_text("Open their own channel")
                                 .clicked()
                             {
-                                action = Some(CardAction::OpenChannel(card.name.to_lowercase()));
+                                action = Some(CardAction::OpenChannel(card.login()));
                             }
                             if let Some(ch) = &card.channel {
                                 if soft_button(ui, "Logs ↗")
@@ -458,7 +469,7 @@ impl LiveApp {
                                 {
                                     crate::browser::open_url(&format!(
                                         "https://logs.ivr.fi/?channel={ch}&username={}",
-                                        card.name.to_lowercase()
+                                        card.login()
                                     ));
                                 }
                             }
@@ -886,9 +897,19 @@ fn log_line_is_from(line: &str, name: &str, platform: Platform) -> bool {
         && (after.starts_with(':') || platform == Platform::Twitch && after.starts_with(' '))
 }
 
+/// How to ask Twitch (and api.ivr.fi) for a user: by id when chat told it, since the name in
+/// chat isn't always the login.
+fn twitch_user_query(user_id: &str, name: &str) -> String {
+    if user_id.is_empty() {
+        format!("login={}", name.to_lowercase())
+    } else {
+        format!("id={user_id}")
+    }
+}
+
 /// The Twitch profile: Twitch's API when signed in, else api.ivr.fi (no account needed).
 fn load_profile(
-    login: &str,
+    who: &str,
     channel_id: Option<&str>,
     auth: Option<(String, String)>,
 ) -> Result<Profile, String> {
@@ -898,7 +919,7 @@ fn load_profile(
         .build()
         .into();
     let Some((client_id, token)) = auth else {
-        return load_profile_ivr(&agent, login);
+        return load_profile_ivr(&agent, who);
     };
     let get = |url: &str| -> Result<(u16, serde_json::Value), String> {
         let mut r = agent
@@ -914,9 +935,9 @@ fn load_profile(
             .unwrap_or(serde_json::Value::Null);
         Ok((status, v))
     };
-    let (status, v) = get(&format!("https://api.twitch.tv/helix/users?login={login}"))?;
+    let (status, v) = get(&format!("https://api.twitch.tv/helix/users?{who}"))?;
     if status != 200 {
-        return load_profile_ivr(&agent, login);
+        return load_profile_ivr(&agent, who);
     }
     let u = v
         .get("data")
@@ -966,9 +987,12 @@ fn load_profile(
     Ok(p)
 }
 
-fn load_profile_ivr(agent: &ureq::Agent, login: &str) -> Result<Profile, String> {
+fn load_profile_ivr(agent: &ureq::Agent, who: &str) -> Result<Profile, String> {
     let v: serde_json::Value = agent
-        .get(&format!("{}{login}", crate::fetch::IVR_URL))
+        .get(&format!(
+            "{}{who}",
+            crate::fetch::IVR_URL.trim_end_matches("login=")
+        ))
         .call()
         .map_err(|e| e.to_string())?
         .body_mut()
@@ -1045,6 +1069,12 @@ mod tests {
         assert!(lines[0].ends_with("[10:00] alice: first"));
         assert_eq!(youtube.len(), 1);
         assert!(youtube[0].ends_with("[10:02] [YT] Alice: second"));
+    }
+
+    #[test]
+    fn users_are_asked_for_by_id_when_known() {
+        assert_eq!(twitch_user_query("123", "テスト"), "id=123");
+        assert_eq!(twitch_user_query("", "SomeOne"), "login=someone");
     }
 
     #[test]
