@@ -527,6 +527,18 @@ impl LiveApp {
             pg.splits.retain(|k| k != key);
             !(had && pg.splits.is_empty() && !pg.locked && !layout_locked)
         });
+        // out of the pop-outs it shares with other splits; one of its own stays as it is
+        let mut alone = false;
+        for (_, pg) in &mut self.popups {
+            if pg.splits.iter().all(|k| k == key) {
+                alone = true;
+            } else {
+                pg.splits.retain(|k| k != key);
+            }
+        }
+        if alone {
+            return;
+        }
         let id = self.next_popup;
         self.next_popup += 1;
         self.popups.push((id, TabPage::new(key)));
@@ -3812,6 +3824,19 @@ mod action_tests {
         }
         assert_eq!(app.popups[0].1.splits.last().unwrap(), "in_popup");
         assert_eq!(app.pages[0].splits.last().unwrap(), "in_main");
+    }
+
+    #[test]
+    fn popping_out_a_split_takes_it_out_of_its_old_window() {
+        let mut app = sample_app();
+        let splits = app.pages[0].splits.clone();
+        app.popup_page(0);
+        for _ in 0..2 {
+            // the second time it's alone in its window already
+            app.popup_split(&splits[1]);
+            let shown: Vec<_> = app.popups.iter().map(|(_, pg)| &pg.splits[..]).collect();
+            assert_eq!(shown, [&splits[..1], &splits[1..]]);
+        }
     }
 
     #[test]
