@@ -3437,8 +3437,17 @@ impl LiveApp {
                 self.settings_ui.installed = None;
             }
             if do_uninstall {
+                // the running program is one of the files to remove
+                let running = crate::install::running_installed();
                 self.settings_ui.install_message = match crate::install::uninstall() {
                     Ok(()) => {
+                        if running {
+                            crate::tray::QUIT.store(true, std::sync::atomic::Ordering::Relaxed);
+                            ui.ctx().send_viewport_cmd_to(
+                                egui::ViewportId::ROOT,
+                                egui::ViewportCommand::Close,
+                            );
+                        }
                         "Removed from Start and the Apps list. Settings and sign-ins are kept."
                             .into()
                     }
