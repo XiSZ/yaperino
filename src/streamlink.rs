@@ -6,7 +6,7 @@ use crate::platforms::{youtube_url, Platform};
 use std::path::PathBuf;
 use std::process::Command;
 
-#[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct StreamlinkSettings {
     /// Empty = find it automatically.

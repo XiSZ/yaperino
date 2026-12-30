@@ -500,13 +500,18 @@ impl LiveApp {
 
     /// Draws the window's contents and notes which settings that changed, for Cancel.
     fn settings_frame(&mut self, ui: &mut egui::Ui) -> Option<bool> {
-        let before = super::backup::comparable(&self.settings);
+        let before = self.settings.clone();
         let done = self.settings_body(ui);
         if self.settings_ui.backup.is_none() {
             // a backup was just restored: Cancel starts over from it
             self.settings_ui.touched.clear();
             return done;
         }
+        // almost every frame changes nothing: only then convert both to compare field by field
+        if before == self.settings {
+            return done;
+        }
+        let before = super::backup::comparable(&before);
         for (name, value) in super::backup::comparable(&self.settings) {
             if before.get(&name) != Some(&value) {
                 self.settings_ui.touched.insert(name);

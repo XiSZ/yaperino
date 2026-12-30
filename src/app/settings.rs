@@ -3,7 +3,7 @@
 
 use super::*;
 
-#[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct Settings {
     pub sort: SortMode,
@@ -348,7 +348,7 @@ impl Default for Settings {
 }
 
 /// A tab of the main window (or of a pop-out window): its splits and an optional name.
-#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct TabPage {
     pub splits: Vec<String>,
@@ -365,7 +365,7 @@ pub struct TabPage {
 }
 
 /// A pop-out window as saved: its tab, and its place and size on screen (points).
-#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct SavedPopup {
     pub page: TabPage,
@@ -383,7 +383,7 @@ impl TabPage {
 }
 
 /// A highlight rule (Chatterino's Highlights page): phrase or user, and a colour.
-#[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct HighlightRule {
     pub pattern: String,
@@ -412,7 +412,7 @@ impl Default for HighlightRule {
 
 /// An ignore rule (Chatterino's Ignores > Messages): Pattern, Regex, Case-sensitive, Block,
 /// Replacement.
-#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct IgnoreRule {
     pub pattern: String,
@@ -424,7 +424,7 @@ pub struct IgnoreRule {
 }
 
 /// A named filter (Chatterino's Filters page); splits pick filters in their menu.
-#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct FilterDef {
     pub name: String,
@@ -432,7 +432,7 @@ pub struct FilterDef {
 }
 
 /// A custom command (Chatterino's Commands page): /trigger -> text with {1}, {1+}, {channel}.
-#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct CustomCommand {
     pub trigger: String,

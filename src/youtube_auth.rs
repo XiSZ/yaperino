@@ -22,7 +22,7 @@ pub const TOKEN_URL: &str = "https://oauth2.googleapis.com/token";
 pub const SCOPE: &str = "https://www.googleapis.com/auth/youtube.force-ssl";
 pub const API: &str = "https://www.googleapis.com/youtube/v3/";
 
-#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct YouTubeSaved {
     pub client_id: String,
