@@ -3766,6 +3766,34 @@ mod action_tests {
     }
 
     #[test]
+    fn hotkeys_leave_the_hidden_chat_alone_on_an_empty_tab() {
+        let press = |app: &mut LiveApp, key| {
+            let input = egui::RawInput {
+                events: vec![egui::Event::Key {
+                    key,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::COMMAND | egui::Modifiers::CTRL,
+                }],
+                ..Default::default()
+            };
+            let ctx = egui::Context::default();
+            let mut out = ctx.run_ui(input, |ui| app.main_hotkeys(ui.ctx()));
+            out.textures_delta.clear();
+            let searching = app.chats.iter_mut().any(|t| t.search.take().is_some());
+            searching || app.change_channel.take().is_some() || app.popups.pop().is_some()
+        };
+        for key in [egui::Key::F, egui::Key::R, egui::Key::N] {
+            let mut app = sample_app();
+            assert!(press(&mut app, key), "{key:?} on a chat");
+            let mut app = sample_app();
+            app.new_empty_tab();
+            assert!(!press(&mut app, key), "{key:?} on an empty tab");
+        }
+    }
+
+    #[test]
     fn the_picked_platform_belongs_to_its_chat() {
         let mut app = sample_app();
         app.open_chat("kick:slug", "slug");

@@ -81,7 +81,7 @@ impl LiveApp {
         if popup_tab {
             self.popup_page(self.active_page);
         } else if popup_split {
-            if let Some(key) = self.chats.get(self.active_chat).map(|t| t.login.clone()) {
+            if let Some((_, key)) = self.focused_host() {
                 self.popup_split(&key);
             }
         }
@@ -102,7 +102,7 @@ impl LiveApp {
             self.open_settings(Page::General);
         }
         if change {
-            if let Some(key) = self.chats.get(self.active_chat).map(|t| t.login.clone()) {
+            if let Some((_, key)) = self.focused_host() {
                 self.change_channel = Some(key);
                 self.open_dialog = Some((Platform::Twitch, String::new()));
             }
@@ -114,7 +114,9 @@ impl LiveApp {
             }
         }
         if search {
-            if let Some(t) = self.chats.get_mut(self.active_chat) {
+            // not the active chat itself: on an empty tab that one is in a hidden tab
+            let shown = self.focused_host().is_some();
+            if let Some(t) = self.chats.get_mut(self.active_chat).filter(|_| shown) {
                 t.search = if t.search.is_some() {
                     None
                 } else {
