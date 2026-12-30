@@ -126,7 +126,6 @@ fn settings_dir() -> Option<PathBuf> {
 
 /// Sign out: the spare copies of the settings still hold the sign-in, so delete them. The
 /// next quit or start makes a new app.ron.good.
-#[allow(dead_code)] // called where the accounts are signed out (settings_ui.rs)
 pub fn forget_settings_copies() {
     if let Some(dir) = settings_dir() {
         remove_copies(&dir.join("app.ron"));

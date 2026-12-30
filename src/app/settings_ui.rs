@@ -1178,6 +1178,10 @@ impl LiveApp {
             if self.settings.current_twitch == name {
                 self.settings.current_twitch.clear();
             }
+            // an older version's single sign-in would be moved back into the list
+            self.settings.device = Default::default();
+            crate::forget_settings_copies();
+            self.save_now = true;
             action = Some(self.settings.account);
         }
         ui.separator();
@@ -1295,6 +1299,8 @@ impl LiveApp {
         if kick_sign_out {
             self.settings.kick = Default::default();
             crate::weblogin::forget("kick");
+            crate::forget_settings_copies();
+            self.save_now = true;
             self.settings_ui.kick_message = "Signed out of Kick".into();
             self.load_kick_account();
         }
@@ -1384,6 +1390,8 @@ impl LiveApp {
         if yt_sign_out {
             self.settings.youtube = Default::default();
             crate::weblogin::forget("youtube");
+            crate::forget_settings_copies();
+            self.save_now = true;
             self.settings_ui.yt_message = "Signed out of YouTube".into();
         }
         if yt_sign_in {
