@@ -279,12 +279,13 @@ pub fn sign_in(
     Ok(saved)
 }
 
-/// The last renewal: the refresh token it used up, and the sign-in it gave.
-type Renewed = Option<(String, KickSaved)>;
+/// The renewals so far: every refresh token they used up, and the newest sign-in.
+type Renewed = Option<(Vec<String>, KickSaved)>;
 
 /// A usable token: renewed with the refresh token when it has ended. One renewal at a time: a
 /// refresh token works once, so a second message sent meanwhile must wait for the new one.
-pub fn fresh(saved: &KickSaved) -> Result<KickSaved, String> {
+/// With it come the refresh tokens used up on the way there (none: nothing was renewed).
+pub fn fresh(saved: &KickSaved) -> Result<(KickSaved, Vec<String>), String> {
     static LAST: std::sync::Mutex<Renewed> = std::sync::Mutex::new(None);
     let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
     fresh_from(&mut last, saved, |s| {
@@ -304,7 +305,7 @@ fn fresh_from(
     last: &mut Renewed,
     saved: &KickSaved,
     renew: impl FnOnce(&KickSaved) -> Result<Value, String>,
-) -> Result<KickSaved, String> {
+) -> Result<(KickSaved, Vec<String>), String> {
     let mut s = saved.clone();
     if s.token.is_empty() {
         return Err("Not signed in to Kick".into());
@@ -318,21 +319,28 @@ fn fresh_from(
         );
     }
     if crate::model::now_unix() < s.expires_at {
-        return Ok(s);
+        return Ok((s, Vec::new()));
     }
     if s.refresh.is_empty() {
         return Err("The Kick sign-in has ended; sign in again".into());
     }
-    if let Some((_, new)) = last.as_ref().filter(|(used, _)| *used == s.refresh) {
+    let mut spent = Vec::new();
+    // the same sign-in, however many renewals old; another account's starts over
+    if let Some((used, new)) = last
+        .as_ref()
+        .filter(|(used, new)| new.refresh == s.refresh || used.contains(&s.refresh))
+    {
         s = new.clone();
+        spent = used.clone();
         if crate::model::now_unix() < s.expires_at {
-            return Ok(s);
+            return Ok((s, spent));
         }
     }
     let v = renew(&s)?;
+    spent.push(s.refresh.clone());
     take_tokens(&mut s, &v);
-    *last = Some((saved.refresh.clone(), s.clone()));
-    Ok(s)
+    *last = Some((spent.clone(), s.clone()));
+    Ok((s, spent))
 }
 
 #[cfg(test)]
@@ -356,14 +364,37 @@ mod tests {
             ..Default::default()
         };
         let mut last = None;
-        let first = fresh_from(&mut last, &old, |_| {
-            Ok(serde_json::json!({"access_token": "t2", "refresh_token": "r2"}))
+        let (first, spent) = fresh_from(&mut last, &old, |_| {
+            Ok(serde_json::json!({"access_token": "t2", "refresh_token": "r2", "expires_in": 0}))
         })
         .unwrap();
         assert_eq!((&*first.token, &*first.refresh), ("t2", "r2"));
-        // a second message that still carries the old sign-in
-        let second = fresh_from(&mut last, &old, |_| panic!("asked Kick again")).unwrap();
-        assert!(second == first);
+        assert_eq!(spent, ["r1"]);
+        // it has ended too: renewed with the newest token
+        let (second, spent) = fresh_from(&mut last, &first, |s| {
+            assert_eq!(s.refresh, "r2");
+            Ok(serde_json::json!({"access_token": "t3", "refresh_token": "r3"}))
+        })
+        .unwrap();
+        // the app may still hold r2: the result must be accepted
+        assert_eq!(spent, ["r1", "r2"]);
+        // messages still carrying a sign-in one or two renewals old get the newest
+        for stale in [&old, &first] {
+            let (s, spent) = fresh_from(&mut last, stale, |_| panic!("asked Kick again")).unwrap();
+            assert!(s == second);
+            assert_eq!(spent, ["r1", "r2"]);
+        }
+        // another account is not answered with this one's sign-in
+        let other = KickSaved {
+            token: "o1".into(),
+            refresh: "x1".into(),
+            ..Default::default()
+        };
+        let (s, spent) = fresh_from(&mut last, &other, |_| {
+            Ok(serde_json::json!({"access_token": "o2", "refresh_token": "x2"}))
+        })
+        .unwrap();
+        assert_eq!((&*s.token, spent), ("o2", vec!["x1".to_string()]));
     }
 
     #[test]
