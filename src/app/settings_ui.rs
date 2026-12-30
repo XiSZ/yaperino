@@ -435,9 +435,13 @@ impl LiveApp {
                         // closing the window keeps what was changed (as Ok)
                         done = Some(true);
                     }
-                    if ui
-                        .ctx()
-                        .input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+                    // while a hotkey is recorded, Esc stops the recording (hotkeys_page)
+                    let recording = self.settings_ui.recording.is_some()
+                        && self.settings_ui.page == Page::Hotkeys;
+                    if !recording
+                        && ui
+                            .ctx()
+                            .input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
                     {
                         done = Some(false);
                     }
@@ -460,6 +464,7 @@ impl LiveApp {
     /// opened, except sign-ins made meanwhile (accounts, Kick, YouTube) and what was found.
     fn close_settings(&mut self, ok: bool) {
         self.settings_ui.open = false;
+        self.settings_ui.recording = None;
         let backup = self.settings_ui.backup.take();
         if ok {
             return;
