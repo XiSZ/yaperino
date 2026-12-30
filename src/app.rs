@@ -1336,13 +1336,13 @@ impl LiveApp {
         self.load_global_emotes();
         // known already: loading, or loaded with something. An empty set (no emotes, or the
         // providers didn't answer) is asked again when the channel is joined again.
-        let known = self.rooms.get(&ch) == Some(&id);
-        let load_emotes = !known || self.emotes.channels.get(&ch).is_some_and(|s| s.len() == 0);
-        // badges need a sign-in, which may have come after the channel's emotes
-        let acc = self
-            .account
-            .clone()
-            .filter(|_| !known || !self.emotes.channel_badges.contains_key(&ch));
+        // Badges need a sign-in, which may have come after the channel's emotes.
+        let (load_emotes, load_badges) = room_needs(
+            self.rooms.get(&ch) == Some(&id),
+            self.emotes.channels.get(&ch).map(emotes::Set::len),
+            self.emotes.channel_badges.contains_key(&ch),
+        );
+        let acc = self.account.clone().filter(|_| load_badges);
         if !load_emotes && acc.is_none() {
             return;
         }
@@ -2690,6 +2690,12 @@ impl LiveApp {
     }
 }
 
+/// Whether a joined channel's emotes and its badges need loading: `emotes` is how many it has
+/// (None = still loading, or never asked).
+fn room_needs(known: bool, emotes: Option<usize>, has_badges: bool) -> (bool, bool) {
+    (!known || emotes == Some(0), !known || !has_badges)
+}
+
 fn fill_segments(line: &mut ChatLine, store: &Store, channel: &str) {
     if let ChatLine::Msg {
         text,
@@ -3164,6 +3170,17 @@ mod tests {
         assert!(after("2999-01-01T00:00:00Z").is_some());
         assert!(after("2020-01-01T00:00:00Z").is_none());
         assert!(modtools::pin_after(Ok(None), Some(pin(""))).is_none());
+    }
+
+    #[test]
+    fn a_joined_channel_loads_only_what_is_missing() {
+        assert_eq!(room_needs(false, None, false), (true, true));
+        // Reload emotes: everything again
+        assert_eq!(room_needs(false, Some(5), true), (true, true));
+        assert_eq!(room_needs(true, Some(5), false), (false, true));
+        assert_eq!(room_needs(true, Some(0), true), (true, false));
+        // the emotes are still loading
+        assert_eq!(room_needs(true, None, true), (false, false));
     }
 
     #[test]
