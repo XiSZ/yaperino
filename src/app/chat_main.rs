@@ -70,7 +70,8 @@ struct MainActions {
     rename_page: Option<usize>,
     popup_page: Option<usize>,
     popup_split: Option<String>,
-    new_split: bool,
+    /// "+": add a split to this tab or pop-out.
+    new_split: Option<Host>,
     new_tab: bool,
     change_channel: Option<String>,
     clear: Option<String>,
@@ -1208,7 +1209,7 @@ impl LiveApp {
                 if page.splits.is_empty() {
                     // an empty tab: add its first split
                     if empty_tab_hint(ui) {
-                        act.new_split = true;
+                        act.new_split = Some(Host::Main(self.active_page));
                     }
                     return;
                 }
@@ -1458,7 +1459,7 @@ impl LiveApp {
         .clicked()
         {
             act.focus = Some(key.to_string());
-            act.new_split = true;
+            act.new_split = Some(host);
         }
         let dots = crate::style::bar_icon_sized(
             &mut bar,
@@ -2601,8 +2602,12 @@ impl LiveApp {
                 list.push(k);
             }
         }
-        if act.new_split {
+        if let Some(host) = act.new_split {
             self.open_split_next = true;
+            self.split_target = match host {
+                Host::Popup(id) => Some(id),
+                Host::Main(_) => None,
+            };
             self.open_dialog = Some((Platform::Twitch, String::new()));
         }
         if act.new_tab {
@@ -3791,6 +3796,22 @@ mod action_tests {
             app.new_empty_tab();
             assert!(!press(&mut app, key), "{key:?} on an empty tab");
         }
+    }
+
+    #[test]
+    fn plus_adds_the_split_where_it_was_clicked() {
+        let mut app = sample_app();
+        app.popup_page(0);
+        let id = app.popups[0].0;
+        for (host, new) in [(Host::Popup(id), "in_popup"), (Host::Main(0), "in_main")] {
+            app.apply_main_actions(MainActions {
+                new_split: Some(host),
+                ..Default::default()
+            });
+            app.open_chat(new, new);
+        }
+        assert_eq!(app.popups[0].1.splits.last().unwrap(), "in_popup");
+        assert_eq!(app.pages[0].splits.last().unwrap(), "in_main");
     }
 
     #[test]

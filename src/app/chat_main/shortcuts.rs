@@ -59,6 +59,7 @@ impl LiveApp {
             self.new_empty_tab();
         } else if new_split {
             self.open_split_next = true;
+            self.split_target = None;
             self.open_dialog = Some((Platform::Twitch, String::new()));
         }
         if join {
