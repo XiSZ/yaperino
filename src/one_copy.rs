@@ -60,7 +60,7 @@ pub fn claim(dir: &Path, patience: Duration) -> Claim {
             asked = std::fs::write(&show, "").is_ok();
         } else if !show.exists() {
             // a little longer: a copy that was just closing may have answered
-            if shown.get_or_insert_with(Instant::now).elapsed() > Duration::from_secs(1) {
+            if shown.get_or_insert_with(Instant::now).elapsed() > Duration::from_secs(3) {
                 return Claim::Shown;
             }
         }
@@ -76,6 +76,13 @@ pub fn answer(dir: &Path, ctx: egui::Context, hwnd: Option<isize>) {
     let show = dir.join(SHOW);
     std::thread::spawn(move || loop {
         std::thread::sleep(Duration::from_millis(300));
+        // closing, but still busy: leave the second start waiting for the lock
+        #[cfg(windows)]
+        if hwnd.is_some_and(|h| unsafe {
+            windows_sys::Win32::UI::WindowsAndMessaging::IsWindow(h as _) == 0
+        }) {
+            return;
+        }
         if std::fs::remove_file(&show).is_err() {
             continue;
         }
