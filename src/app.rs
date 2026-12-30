@@ -226,6 +226,8 @@ pub struct LiveApp {
     /// Hide to tray: the main window's handle and the tray icon (once used).
     hwnd: Option<isize>,
     tray: Option<crate::tray::Tray>,
+    /// A sign-in was renewed: save at once (see `logic`).
+    save_now: bool,
     account: Option<Account>,
     account_status: String,
     account_loading: bool,
@@ -496,6 +498,7 @@ impl LiveApp {
             unban_win: None,
             modlog_win: None,
             hwnd: None,
+            save_now: false,
             tray: None,
             account: None,
             account_status: "Not signed in".into(),
@@ -901,6 +904,7 @@ impl LiveApp {
                                 a.user_id == s.user_id
                             }
                         }) {
+                            self.save_now |= *e != s;
                             *e = s;
                         }
                     }
@@ -1905,10 +1909,16 @@ impl LiveApp {
                     "Do nothing" => {}
                     _ => {
                         self.open_chat(&group, &name);
-                        self.ctx.send_viewport_cmd_to(
-                            egui::ViewportId::ROOT,
+                        // the window may be in the tray or minimized: Focus alone shows neither
+                        if let Some(h) = self.hwnd {
+                            crate::tray::show(h);
+                        }
+                        for cmd in [
+                            egui::ViewportCommand::Minimized(false),
                             egui::ViewportCommand::Focus,
-                        );
+                        ] {
+                            self.ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, cmd);
+                        }
                     }
                 },
                 SideMsg::Uploaded(group, r) => match r {
@@ -1998,6 +2008,7 @@ impl LiveApp {
                                 format!("Signed in to Kick as {}", saved.username)
                             };
                             self.settings.kick = saved;
+                            self.save_now = true;
                             self.load_kick_account();
                         }
                         Err(e) => {
@@ -2022,6 +2033,7 @@ impl LiveApp {
                         Ok(saved) => {
                             let name = saved.channel_name.clone();
                             self.settings.youtube = saved;
+                            self.save_now = true;
                             self.settings_ui.yt_message = format!(
                                 "Signed in to YouTube{}",
                                 if name.is_empty() {
@@ -2823,6 +2835,14 @@ impl eframe::App for LiveApp {
             std::sync::atomic::Ordering::Relaxed,
         );
         self.poll();
+        // eframe autosaves only after drawing. A renewed sign-in works once, so a crash while
+        // minimized would otherwise sign the account out.
+        if std::mem::take(&mut self.save_now) {
+            if let Some(storage) = frame.storage_mut() {
+                eframe::App::save(self, storage);
+                storage.flush();
+            }
+        }
         if !self.demo && !self.checking {
             if let Some(t) = self.last_check {
                 if t.elapsed() >= Duration::from_secs(self.settings.refresh_secs.max(30)) {

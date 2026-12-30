@@ -47,14 +47,19 @@ pub fn hide(hwnd: isize) {
 }
 
 /// Shows the window again and brings it to the front.
-#[cfg_attr(not(windows), allow(dead_code))] // only the Windows tray calls it
 pub fn show(hwnd: isize) {
     #[cfg(windows)]
     unsafe {
         use windows_sys::Win32::UI::WindowsAndMessaging::{
-            SetForegroundWindow, ShowWindow, SW_SHOW,
+            IsIconic, SetForegroundWindow, ShowWindow, SW_RESTORE, SW_SHOW,
         };
-        ShowWindow(hwnd as _, SW_SHOW);
+        // closed while minimized, it's still minimized: SW_SHOW would leave it so
+        let how = if IsIconic(hwnd as _) != 0 {
+            SW_RESTORE
+        } else {
+            SW_SHOW
+        };
+        ShowWindow(hwnd as _, how);
         SetForegroundWindow(hwnd as _);
     }
     #[cfg(not(windows))]
