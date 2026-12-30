@@ -164,6 +164,44 @@ pub fn install() -> Result<String, String> {
     ))
 }
 
+/// After an in-app update the Apps list still shows the version that was installed: at start
+/// the installed copy puts its own number there, over an existing entry only.
+pub fn refresh_listed_version() {
+    if !cfg!(windows) || !running_installed() {
+        return;
+    }
+    std::thread::spawn(|| {
+        let reg = |args: &[&str]| {
+            no_window(Command::new(crate::paths::system32("reg.exe")).args(args)).output()
+        };
+        let Ok(found) = reg(&["query", UNINSTALL_KEY, "/v", "DisplayVersion"]) else {
+            return;
+        };
+        if found.status.success()
+            && outdated(&String::from_utf8_lossy(&found.stdout), crate::VERSION)
+        {
+            let _ = reg(&[
+                "add",
+                UNINSTALL_KEY,
+                "/v",
+                "DisplayVersion",
+                "/d",
+                crate::VERSION,
+                "/f",
+            ]);
+        }
+    });
+}
+
+/// Does `reg query`'s answer name another version than `version`?
+fn outdated(query: &str, version: &str) -> bool {
+    query
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("DisplayVersion"))
+        .and_then(|rest| rest.split_whitespace().nth(1))
+        .is_some_and(|listed| listed != version)
+}
+
 /// Removes the shortcut, the Apps list entry and the installed copy (after this
 /// program has closed). Settings and sign-ins stay.
 pub fn uninstall() -> Result<(), String> {
@@ -220,6 +258,14 @@ fn remove_later(dir: &std::path::Path) -> Command {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_an_old_listed_version_is_rewritten() {
+        let found = "\r\nHKEY_CURRENT_USER\\Software\r\n    DisplayVersion    REG_SZ    0.4.1\r\n";
+        assert!(outdated(found, "0.4.2"));
+        assert!(!outdated(found, "0.4.1"));
+        assert!(!outdated("", "0.4.2"));
+    }
 
     #[cfg(windows)]
     #[test]

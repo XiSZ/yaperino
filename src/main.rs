@@ -287,6 +287,7 @@ fn main() -> eframe::Result<()> {
             Box::new(move |cc| Ok(Box::new(app::LiveApp::new(cc, shot)))),
         );
     }
+    install::refresh_listed_version();
     let dir = settings_dir();
     let mut lock = None;
     if let Some(dir) = &dir {
