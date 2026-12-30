@@ -73,7 +73,7 @@ impl LiveApp {
             names_rx: None,
         };
         if let Some(ch) = &channel {
-            card.logs = read_logs(&self.log_dir(), ch, &user.name, 14, 200);
+            card.logs = read_logs(&self.log_dir(), ch, &user.name, user.platform, 14, 200);
         }
         if self.demo {
             card.profile = Some(Ok(sample_profile(&user.name)));
@@ -151,10 +151,12 @@ impl LiveApp {
                     text,
                     color: c,
                     badges: b,
+                    platform,
                     ..
                 } = l
                 {
-                    if name.eq_ignore_ascii_case(&card.name) {
+                    // the same name on another platform is someone else
+                    if *platform == card.platform && name.eq_ignore_ascii_case(&card.name) {
                         session.push((time.clone(), text.clone()));
                         color = c.or(color);
                         badges = b.clone();
@@ -600,6 +602,7 @@ impl LiveApp {
             self.user_log = Some(UserLog {
                 group: card.group.clone(),
                 name: card.name.clone(),
+                platform: card.platform,
                 logs: card.logs.clone(),
                 filter: String::new(),
             });
@@ -623,6 +626,7 @@ const CARD_W: f32 = 440.0;
 pub struct UserLog {
     pub group: String,
     pub name: String,
+    pub platform: Platform,
     pub logs: Vec<String>,
     pub filter: String,
 }
@@ -644,8 +648,12 @@ impl LiveApp {
                     .iter()
                     .filter_map(|l| match l {
                         ChatLine::Msg {
-                            name, time, text, ..
-                        } if name.eq_ignore_ascii_case(&w.name) => {
+                            name,
+                            time,
+                            text,
+                            platform,
+                            ..
+                        } if *platform == w.platform && name.eq_ignore_ascii_case(&w.name) => {
                             Some((time.clone(), text.clone()))
                         }
                         _ => None,
@@ -812,7 +820,14 @@ fn sample_profile(name: &str) -> Profile {
 
 /// A user's lines from the chat logs of the last `days` days (`<dir>/<channel>/<channel>-
 /// <date>.log`, see features::log_line), oldest first, at most `max`, with the date in front.
-pub fn read_logs(dir: &Path, channel: &str, name: &str, days: i64, max: usize) -> Vec<String> {
+pub fn read_logs(
+    dir: &Path,
+    channel: &str,
+    name: &str,
+    platform: Platform,
+    days: i64,
+    max: usize,
+) -> Vec<String> {
     // the same name log_line writes under; also keeps a crafted name inside the log folder
     let channel = super::features::safe_name(channel);
     let folder = dir.join(&channel);
@@ -825,7 +840,7 @@ pub fn read_logs(dir: &Path, channel: &str, name: &str, days: i64, max: usize) -
             continue;
         };
         for line in text.lines() {
-            if log_line_author(line).is_some_and(|a| a.eq_ignore_ascii_case(name)) {
+            if log_line_is_from(line, name, platform) {
                 out.push(format!("{} {line}", day.format("%m-%d")));
             }
         }
@@ -834,18 +849,25 @@ pub fn read_logs(dir: &Path, channel: &str, name: &str, days: i64, max: usize) -
     out.split_off(skip)
 }
 
-/// The author of a chat log line: "[12:34] name: text", "[12:34] [K] name: text" or
-/// "[12:34] name text" (/me).
-fn log_line_author(line: &str) -> Option<&str> {
-    let rest = line.strip_prefix('[')?.split_once("] ")?.1;
-    // the platform tag of Kick / YouTube / TikTok lines
-    let rest = match rest.strip_prefix('[') {
-        Some(r) => r.split_once("] ")?.1,
-        None => rest,
+/// Whether `name` on `platform` wrote a chat log line: "[12:34] name: text",
+/// "[12:34] [K] name: text" or "[12:34] name text" (/me, Twitch only).
+fn log_line_is_from(line: &str, name: &str, platform: Platform) -> bool {
+    let Some((_, rest)) = line.strip_prefix('[').and_then(|l| l.split_once("] ")) else {
+        return false;
     };
-    let end = rest.find([':', ' '])?;
-    let name = &rest[..end];
-    (!name.is_empty()).then_some(name)
+    let rest = if platform == Platform::Twitch {
+        Some(rest)
+    } else {
+        // the platform tag of Kick / YouTube / TikTok lines
+        rest.strip_prefix(&format!("[{}] ", platform.tag()))
+    };
+    // compared with the whole name, which can have spaces on YouTube and TikTok
+    let Some((author, after)) = rest.and_then(|r| r.split_at_checked(name.len())) else {
+        return false;
+    };
+    !name.is_empty()
+        && author.eq_ignore_ascii_case(name)
+        && (after.starts_with(':') || platform == Platform::Twitch && after.starts_with(' '))
 }
 
 /// The Twitch profile: Twitch's API when signed in, else api.ivr.fi (no account needed).
@@ -956,16 +978,19 @@ mod tests {
 
     #[test]
     fn log_line_authors() {
-        assert_eq!(
-            log_line_author("[12:34] viewer_one: hello"),
-            Some("viewer_one")
-        );
-        assert_eq!(
-            log_line_author("[12:34:56] [K] kick_viewer: hi"),
-            Some("kick_viewer")
-        );
-        assert_eq!(log_line_author("[12:34] someone waves"), Some("someone"));
-        assert_eq!(log_line_author("not a log line"), None);
+        use Platform::{Kick, Twitch, YouTube};
+        let from = log_line_is_from;
+        assert!(from("[12:34] viewer_one: hello", "Viewer_One", Twitch));
+        assert!(from("[12:34] someone waves", "someone", Twitch));
+        assert!(from("[12:34:56] [K] kick_viewer: hi", "kick_viewer", Kick));
+        assert!(from("[12:34] [YT] Bob Smith: hi", "bob smith", YouTube));
+        // part of a longer name is someone else, and so is the name on another platform
+        assert!(!from("[12:34] [YT] Bob Smith: hi", "bob", YouTube));
+        assert!(!from("[12:34] viewer_one: hello", "viewer", Twitch));
+        assert!(!from("[12:34] [K] bob: hi", "bob", Twitch));
+        assert!(!from("[12:34] bob: hi", "bob", Kick));
+        assert!(!from("not a log line", "not", Twitch));
+        assert!(!from("[12:34] é: hi", "e", Twitch));
     }
 
     #[test]
@@ -981,7 +1006,8 @@ mod tests {
             "[10:00] alice: first\n[10:01] bob: not me\n[10:02] [YT] Alice: second\n",
         )
         .unwrap();
-        let lines = read_logs(&dir, "chan", "alice", 3, 10);
+        let lines = read_logs(&dir, "chan", "alice", Platform::Twitch, 3, 10);
+        let youtube = read_logs(&dir, "chan", "alice", Platform::YouTube, 3, 10);
         // a full path as the channel name must not leave the log folder
         std::fs::write(
             dir.join(format!("chan-{}.log", today.format("%Y-%m-%d"))),
@@ -989,11 +1015,20 @@ mod tests {
         )
         .unwrap();
         let outside = dir.join("chan").to_string_lossy().into_owned();
-        assert!(read_logs(&dir.join("none"), &outside, "alice", 3, 10).is_empty());
+        assert!(read_logs(
+            &dir.join("none"),
+            &outside,
+            "alice",
+            Platform::Twitch,
+            3,
+            10
+        )
+        .is_empty());
         let _ = std::fs::remove_dir_all(&dir);
-        assert_eq!(lines.len(), 2);
+        assert_eq!(lines.len(), 1);
         assert!(lines[0].ends_with("[10:00] alice: first"));
-        assert!(lines[1].ends_with("[10:02] [YT] Alice: second"));
+        assert_eq!(youtube.len(), 1);
+        assert!(youtube[0].ends_with("[10:02] [YT] Alice: second"));
     }
 
     #[test]
