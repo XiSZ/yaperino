@@ -7,6 +7,8 @@ use std::collections::HashMap;
 use std::io::Read;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
+use ureq::unversioned::resolver::{DefaultResolver, ResolvedSocketAddrs, Resolver};
+use ureq::unversioned::transport::{DefaultConnector, NextTimeout};
 
 /// What a link shows.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -159,10 +161,8 @@ pub fn host_of(url: &str) -> String {
 /// Whether every address of the link's host is on the internet. A link anyone posts in chat
 /// must not make the app knock on the person's router or other machines at home (the
 /// preview loads on hover), so loopback, private, link-local and similar addresses are out.
-/// shortcut: the name is looked up here and again by ureq (DNS rebinding could still swap
-/// it in between); pin the address in ureq's resolver if that ever matters.
 fn is_public(url: &str) -> bool {
-    use std::net::{IpAddr, ToSocketAddrs};
+    use std::net::ToSocketAddrs;
     let Ok(uri) = url.parse::<ureq::http::Uri>() else {
         return false;
     };
@@ -179,6 +179,19 @@ fn is_public(url: &str) -> bool {
     let Ok(addrs) = (host.trim_matches(['[', ']']), port).to_socket_addrs() else {
         return false;
     };
+    let mut any = false;
+    for a in addrs {
+        if !public_ip(a.ip()) {
+            return false;
+        }
+        any = true;
+    }
+    any
+}
+
+/// Whether an address is on the internet, not on this computer or the network at home.
+fn public_ip(ip: std::net::IpAddr) -> bool {
+    use std::net::IpAddr;
     let public_v4 = |v: std::net::Ipv4Addr| {
         let o = v.octets();
         !(v.is_loopback()
@@ -193,7 +206,7 @@ fn is_public(url: &str) -> bool {
             || (o[0] == 198 && o[1] & 0xfe == 18)
             || o[0] >= 240)
     };
-    let public = |ip: IpAddr| match ip {
+    match ip {
         IpAddr::V4(v) => public_v4(v),
         IpAddr::V6(v) => {
             let s = v.segments();
@@ -213,27 +226,45 @@ fn is_public(url: &str) -> bool {
                     || s[0] & 0xffc0 == 0xfec0)
             }
         }
-    };
-    let mut any = false;
-    for a in addrs {
-        if !public(a.ip()) {
-            return false;
-        }
-        any = true;
     }
-    any
+}
+
+/// ureq's own lookup, the one it connects to, held to the same rule: a name can answer
+/// differently the second time (DNS rebinding), after `is_public` has passed it. Behind a
+/// proxy the lookup is the proxy's (often at home), and the proxy finds the website itself.
+#[derive(Debug, Default)]
+struct PublicOnly(DefaultResolver);
+
+impl Resolver for PublicOnly {
+    fn resolve(
+        &self,
+        uri: &ureq::http::Uri,
+        config: &ureq::config::Config,
+        timeout: NextTimeout,
+    ) -> Result<ResolvedSocketAddrs, ureq::Error> {
+        let found = self.0.resolve(uri, config, timeout)?;
+        if config.proxy().is_none() && !found.iter().all(|a| public_ip(a.ip())) {
+            return Err(ureq::Error::HostNotFound);
+        }
+        Ok(found)
+    }
+}
+
+/// The agent previews are asked with: a few seconds at most, only internet addresses.
+fn preview_agent() -> ureq::Agent {
+    let config = ureq::Agent::config_builder()
+        .timeout_global(Some(Duration::from_secs(6)))
+        // redirects are followed in `get_public`, so each address is checked
+        .max_redirects(0)
+        .http_status_as_error(false)
+        .build();
+    ureq::Agent::with_parts(config, DefaultConnector::default(), PublicOnly::default())
 }
 
 /// Asks the website (a few seconds at most, the first 512 KB of a page) and downloads the
 /// picture to show.
 fn fetch(url: &str) -> Option<Preview> {
-    let agent: ureq::Agent = ureq::Agent::config_builder()
-        .timeout_global(Some(Duration::from_secs(6)))
-        // redirects are followed in `get_public`, so each address is checked
-        .max_redirects(0)
-        .http_status_as_error(false)
-        .build()
-        .into();
+    let agent = preview_agent();
     let (url, mut r) = get_public(&agent, url)?;
     let url = url.as_str();
     let kind = r
@@ -494,6 +525,19 @@ pub fn link_of(word: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_name_that_answers_differently_the_second_time_is_not_connected_to() {
+        // straight to the agent, past `is_public`, as a rebinding name would get
+        let e = preview_agent()
+            .get("http://127.0.0.1:9/")
+            .config()
+            .proxy(None)
+            .build()
+            .call()
+            .unwrap_err();
+        assert!(matches!(e, ureq::Error::HostNotFound), "{e}");
+    }
 
     #[test]
     fn links_to_home_machines_are_never_fetched() {
