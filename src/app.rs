@@ -182,6 +182,32 @@ impl Shot {
     }
 }
 
+/// What the last check that got an answer said about a live channel.
+struct Seen {
+    title: String,
+    game: String,
+    /// When it went live or changed its title or game.
+    changed: i64,
+    /// When that check was.
+    at: i64,
+}
+
+/// A channel the checks get no answer about stays in the live list this long (seconds).
+const UNSURE_KEEP: i64 = 15 * 60;
+
+/// Shown streams missing from a check: the ones it got no answer about (and that were live not
+/// long ago) go on being shown, the others left.
+fn still_shown(
+    missing: Vec<Stream>,
+    seen: &HashMap<String, Seen>,
+    unsure: &fetch::Unsure,
+    now: i64,
+) -> (Vec<Stream>, Vec<Stream>) {
+    missing.into_iter().partition(|s| {
+        unsure.has(&s.login) && seen.get(&s.login).is_some_and(|k| now - k.at < UNSURE_KEEP)
+    })
+}
+
 pub struct LiveApp {
     settings: Settings,
     streams: Vec<Stream>,
@@ -244,8 +270,8 @@ pub struct LiveApp {
     acc_rx: Receiver<AccountMsg>,
     acc_dialog: AccountDialog,
     ctx: egui::Context,
-    /// Last known (title, game, status change time) per live channel, to tell when it changed.
-    seen: HashMap<String, (String, String, i64)>,
+    /// Every channel already told to be live, until a check says it's offline.
+    seen: HashMap<String, Seen>,
     /// Streams that went offline (Chatty's "Offline/Left Streams"), newest first, with the time.
     removed: Vec<(Stream, i64)>,
     show_removed: bool,
@@ -914,6 +940,10 @@ impl LiveApp {
                     }
                     match *r {
                         Ok(acc) => {
+                            if self.account.as_ref().is_none_or(|a| a.login != acc.login) {
+                                // its follows are news to the list, not channels going live
+                                self.followed_live = None;
+                            }
                             self.settings.current_twitch = acc.login.clone();
                             let mut status = format!("Signed in as {}", acc.login);
                             if !acc.can_follow() {
@@ -1109,9 +1139,10 @@ impl LiveApp {
                     self.updated_at = model::now_unix();
                 }
                 self.first_done = true;
-                let keep = res.error_free_or_partial();
                 reload |= res.auth_failed;
-                if res.followed.is_some() {
+                let first_follows = res.followed.is_some() && self.followed_live.is_none();
+                // a failed request says nothing; without a sign-in there are none
+                if res.followed.is_some() || res.unsure.twitch_except.is_none() {
                     self.followed_live = res.followed;
                 }
                 if let Some(f) = &res.follows {
@@ -1130,14 +1161,14 @@ impl LiveApp {
                         self.yt_videos.insert(g.clone(), v.clone());
                     }
                 }
-                if keep {
-                    // a partial result never moves streams to the offline list
-                    let complete = res.error.is_none() && !res.partial;
-                    self.take_new_streams(res.streams, complete);
-                    // the full result after a partial one still counts as the first check
-                    self.startup_partial = res.partial;
-                    self.start_readers();
-                }
+                let first = first_follows
+                    || self.startup_partial
+                    || (self.seen.is_empty() && self.streams.is_empty());
+                // a partial result never moves streams to the offline list
+                self.take_new_streams(res.streams, &res.unsure, first, !res.partial);
+                // the full result after a partial one still counts as the first check
+                self.startup_partial = res.partial;
+                self.start_readers();
             }
         }
         let mut events = Vec::new();
@@ -1447,30 +1478,43 @@ impl LiveApp {
 
     /// Takes a new live list: keeps each stream's status change time (it changes when
     /// the stream goes live or its title or game changes, as in Chatty) and moves
-    /// streams that are gone into the offline list. complete = every request worked,
-    /// so a missing stream really went offline.
-    fn take_new_streams(&mut self, mut fresh: Vec<Stream>, complete: bool) {
+    /// streams that are gone into the offline list. unsure = the channels no answer came
+    /// about; first = nothing here just went live; complete = no other result follows.
+    fn take_new_streams(
+        &mut self,
+        mut fresh: Vec<Stream>,
+        unsure: &fetch::Unsure,
+        first: bool,
+        complete: bool,
+    ) {
         let now = model::now_unix();
-        let first = (self.seen.is_empty() && self.streams.is_empty()) || self.startup_partial;
+        // not the shown ones: a channel dropped after failed checks was announced already
+        let before: HashSet<String> = self.seen.keys().cloned().collect();
         for s in &mut fresh {
             if s.group.is_empty() {
                 s.group = s.login.clone();
             }
             let changed = match self.seen.get(&s.login) {
-                Some((title, game, at)) if *title == s.title && *game == s.game => *at,
+                Some(k) if k.title == s.title && k.game == s.game => k.changed,
                 Some(_) => now,
                 // already live on the first check: count from its start
                 None if first => s.started,
                 None => now.max(s.started),
             };
             s.status_changed = changed;
-            self.seen
-                .insert(s.login.clone(), (s.title.clone(), s.game.clone(), changed));
+            self.seen.insert(
+                s.login.clone(),
+                Seen {
+                    title: s.title.clone(),
+                    game: s.game.clone(),
+                    changed,
+                    at: now,
+                },
+            );
         }
         // Live Notifications (Chatterino): channels that just went live
         // Live Notifications > Options: "Suppress live notifications on startup" (the first check)
         if !first || !self.settings.notify_suppress_startup {
-            let before: HashSet<&str> = self.streams.iter().map(|s| s.login.as_str()).collect();
             let selected = |s: &Stream| {
                 self.settings
                     .notify_channels
@@ -1479,7 +1523,7 @@ impl LiveApp {
             };
             let newly: Vec<&Stream> = fresh
                 .iter()
-                .filter(|s| !before.contains(s.login.as_str()))
+                .filter(|s| !before.contains(&s.login))
                 .collect();
             // "Play sound for any channel going live" / "... for selected channels"
             if !self.demo
@@ -1524,20 +1568,23 @@ impl LiveApp {
         }
         if complete {
             let live: HashSet<&str> = fresh.iter().map(|s| s.login.as_str()).collect();
-            let gone: Vec<Stream> = self
+            let missing: Vec<Stream> = self
                 .streams
                 .iter()
                 .filter(|s| !live.contains(s.login.as_str()))
                 .cloned()
                 .collect();
+            let (kept, gone) = still_shown(missing, &self.seen, unsure, now);
+            self.seen
+                .retain(|login, _| live.contains(login.as_str()) || unsure.has(login));
             for s in gone {
-                self.seen.remove(&s.login);
                 self.removed.retain(|(r, _)| r.login != s.login);
                 self.removed.insert(0, (s, now));
             }
             self.removed
                 .retain(|(r, _)| !live.contains(r.login.as_str()));
             self.removed.truncate(200);
+            fresh.extend(kept);
         }
         self.streams = fresh;
         self.live_known = true;
@@ -2735,13 +2782,6 @@ fn save_png(path: &std::path::Path, img: &egui::ColorImage) -> Result<(), String
     .map_err(|e| e.to_string())
 }
 
-impl FetchResult {
-    fn error_free_or_partial(&self) -> bool {
-        // keep the old list if nothing at all came back
-        self.error.is_none() || !self.streams.is_empty()
-    }
-}
-
 /// Without the Windows frame the window is resized from its edges (6 px), as Chatterino's.
 fn resize_edges(ctx: &egui::Context) {
     use egui::viewport::ResizeDirection as D;
@@ -3004,6 +3044,57 @@ impl eframe::App for LiveApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_failed_live_check_keeps_only_what_it_left_open() {
+        let stream = |login: &str| Stream {
+            login: login.into(),
+            display_name: login.into(),
+            title: String::new(),
+            game: String::new(),
+            viewers: 0,
+            started: 0,
+            status_changed: 0,
+            list_index: 0,
+            platform: Platform::Twitch,
+            group: login.into(),
+        };
+        let shown = || vec![stream("joined"), stream("followed"), stream("kick:k")];
+        let seen: HashMap<String, Seen> = shown()
+            .into_iter()
+            .map(|s| {
+                let k = Seen {
+                    title: String::new(),
+                    game: String::new(),
+                    changed: 0,
+                    at: 1000,
+                };
+                (s.login, k)
+            })
+            .collect();
+        let kept = |unsure: &fetch::Unsure, now: i64| -> Vec<String> {
+            let (kept, gone) = still_shown(shown(), &seen, unsure, now);
+            assert_eq!(kept.len() + gone.len(), 3);
+            kept.into_iter().map(|s| s.login).collect()
+        };
+        // everything answered: all three ended
+        assert!(kept(&Default::default(), 1060).is_empty());
+        // the follows failed, the joined channel was answered (offline), so was Kick
+        let follows_failed = fetch::Unsure {
+            twitch_except: Some(["joined".to_string()].into()),
+            ..Default::default()
+        };
+        assert_eq!(kept(&follows_failed, 1060), ["followed"]);
+        // not for ever, but it still counts as announced
+        assert!(kept(&follows_failed, 1000 + UNSURE_KEEP).is_empty());
+        assert!(follows_failed.has("followed"));
+        // one Kick check failed
+        let kick_failed = fetch::Unsure {
+            channels: ["kick:k".to_string()].into(),
+            ..Default::default()
+        };
+        assert_eq!(kept(&kick_failed, 1060), ["kick:k"]);
+    }
 
     #[test]
     fn a_checked_sign_in_never_overrides_a_newer_choice() {

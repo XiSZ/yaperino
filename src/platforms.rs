@@ -973,6 +973,8 @@ pub struct OtherLive {
     pub kick_ids: Vec<(String, u64, u64, u64)>,
     /// YouTube: group -> live video id
     pub youtube_videos: Vec<(String, String)>,
+    /// Channels whose last check failed, named as `Stream::login`: they may still be live.
+    pub unsure: Vec<String>,
     /// Checks that failed this round (kept for the Info window and tests).
     #[allow(dead_code)]
     pub errors: Vec<String>,
@@ -1122,6 +1124,7 @@ impl LinkChecker {
             streams: Vec::new(),
             kick_ids: Vec::new(),
             youtube_videos: Vec::new(),
+            unsure: Vec::new(),
             errors,
         };
         let mut shown: HashMap<String, ()> = HashMap::new();
@@ -1129,6 +1132,12 @@ impl LinkChecker {
             let Some((_, c)) = self.cache.get(key) else {
                 continue;
             };
+            // also in the rounds until it is checked again
+            if c.error.is_some() {
+                let name = key.1.trim_start_matches('@').to_lowercase();
+                out.unsure
+                    .push(format!("{}:{name}", key.0.label().to_lowercase()));
+            }
             if let Some(ids) = c.kick_ids {
                 out.kick_ids.push((group.clone(), ids.0, ids.1, ids.2));
             }
@@ -1178,6 +1187,29 @@ mod tests {
             .iter()
             .take(20)
             .all(|&i| last[i] == Some(first)));
+    }
+
+    /// A failed check says "unsure", also in the rounds that don't ask again.
+    #[test]
+    fn a_failed_check_is_not_offline() {
+        let links = [(
+            "a".to_string(),
+            Links {
+                youtube: "@Name".into(),
+                ..Default::default()
+            },
+        )];
+        let failed = Checked {
+            error: Some("YouTube answered 503".into()),
+            ..Default::default()
+        };
+        let mut checker = LinkChecker::default();
+        checker.cache.insert(
+            (Platform::YouTube, "@Name".into()),
+            (std::time::Instant::now(), failed),
+        );
+        let out = checker.check(&links, &Default::default());
+        assert_eq!(out.unsure, ["youtube:name"]);
     }
 
     /// Network: `cargo test -- --ignored platform_checks --nocapture`

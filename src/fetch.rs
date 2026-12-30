@@ -87,8 +87,32 @@ fn stream_from_user(user: &Value, index: usize) -> Option<Stream> {
     })
 }
 
+/// The channels a check got no answer about: they may still be live. Named as `Stream::login`.
+#[derive(Clone, Default)]
+pub struct Unsure {
+    pub channels: HashSet<String>,
+    /// The follows weren't answered: every Twitch channel but these may still be live.
+    pub twitch_except: Option<HashSet<String>>,
+    /// Nothing is known about any Kick, YouTube or TikTok channel.
+    pub other: bool,
+}
+
+impl Unsure {
+    pub fn has(&self, login: &str) -> bool {
+        self.channels.contains(login)
+            || if login.contains(':') {
+                self.other
+            } else {
+                self.twitch_except
+                    .as_ref()
+                    .is_some_and(|answered| !answered.contains(login))
+            }
+    }
+}
+
 pub struct FetchResult {
     pub streams: Vec<Stream>,
+    pub unsure: Unsure,
     pub error: Option<String>,
     /// How many live streams came from the account's follows (None = not signed in).
     pub followed: Option<usize>,
@@ -201,6 +225,7 @@ pub fn fetch_live(list: &[String], auth: Option<&Auth>) -> FetchResult {
     let mut error = None;
     let mut followed = None;
     let mut auth_failed = false;
+    let mut unsure = Unsure::default();
     if let Some(a) = auth {
         match fetch_followed(&agent, a) {
             Ok(f) => {
@@ -210,6 +235,7 @@ pub fn fetch_live(list: &[String], auth: Option<&Auth>) -> FetchResult {
             Err((refused, e)) => {
                 auth_failed = refused;
                 error = Some(e);
+                unsure.twitch_except = Some(HashSet::new());
             }
         }
     }
@@ -244,6 +270,9 @@ pub fn fetch_live(list: &[String], auth: Option<&Auth>) -> FetchResult {
                 });
             match answer {
                 Ok(v) => {
+                    if let Some(answered) = &mut unsure.twitch_except {
+                        answered.extend(batch.iter().cloned());
+                    }
                     for item in v
                         .get("data")
                         .and_then(Value::as_array)
@@ -262,11 +291,15 @@ pub fn fetch_live(list: &[String], auth: Option<&Auth>) -> FetchResult {
                         }
                     }
                 }
-                Err(e) => error = Some(e),
+                Err(e) => {
+                    error = Some(e);
+                    unsure.channels.extend(batch.iter().cloned());
+                }
             }
         }
         return FetchResult {
             streams,
+            unsure,
             error,
             followed,
             auth_failed,
@@ -298,12 +331,18 @@ pub fn fetch_live(list: &[String], auth: Option<&Auth>) -> FetchResult {
                     }
                 }
             }
-            Ok(_) => error = Some("unexpected answer from api.ivr.fi".into()),
-            Err(e) => error = Some(e),
+            bad => {
+                error = Some(
+                    bad.err()
+                        .unwrap_or_else(|| "unexpected answer from api.ivr.fi".into()),
+                );
+                unsure.channels.extend(batch.iter().cloned());
+            }
         }
     }
     FetchResult {
         streams,
+        unsure,
         error,
         followed,
         auth_failed,
@@ -467,6 +506,7 @@ pub fn spawn_worker(ctx: egui::Context) -> (Sender<Job>, Receiver<FetchResult>) 
                     if first && h.as_ref().is_some_and(|h| !h.is_finished()) {
                         let _ = res_tx.send(FetchResult {
                             streams: r.streams.clone(),
+                            unsure: r.unsure.clone(),
                             error: r.error.clone(),
                             followed: r.followed,
                             auth_failed: r.auth_failed,
@@ -497,12 +537,21 @@ pub fn spawn_worker(ctx: egui::Context) -> (Sender<Job>, Receiver<FetchResult>) 
                 let (other, mut r) = other;
                 if let Some(o) = other {
                     r.streams.extend(o.streams.iter().cloned());
+                    r.unsure.channels.extend(o.unsure.iter().cloned());
                     r.other = Some(o);
+                } else {
+                    // no links at all, or the check broke off
+                    r.unsure.other = !links.is_empty();
                 }
                 r
             });
             let r = std::panic::catch_unwind(round).unwrap_or_else(|_| FetchResult {
                 streams: Vec::new(),
+                unsure: Unsure {
+                    twitch_except: Some(HashSet::new()),
+                    other: true,
+                    ..Default::default()
+                },
                 error: Some("internal error, trying again next round".into()),
                 followed: None,
                 auth_failed: false,
