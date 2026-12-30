@@ -37,8 +37,9 @@ pub fn to_backup(s: &Settings) -> Result<String, String> {
     serde_json::to_string_pretty(&without_sign_ins(s)).map_err(|e| e.to_string())
 }
 
-/// Settings from a backup file's text, keeping the sign-ins of `current`.
-pub fn from_backup(current: &Settings, text: &str) -> Result<Settings, String> {
+/// Settings from a backup file's text, keeping the sign-ins of `current`. The second value
+/// names the file's custom commands that were left out because they run mod commands.
+pub fn from_backup(current: &Settings, text: &str) -> Result<(Settings, Vec<String>), String> {
     let no = |e: String| format!("not a Yaperino settings backup ({e})");
     let v: serde_json::Value = serde_json::from_str(text).map_err(|e| no(e.to_string()))?;
     // missing settings get their defaults, so any JSON would read as a backup and reset
@@ -72,7 +73,23 @@ pub fn from_backup(current: &Settings, text: &str) -> Result<Settings, String> {
     s.uploader_delete = current.uploader_delete.clone();
     s.plugins_enabled = current.plugins_enabled;
     s.enabled_plugins = current.enabled_plugins.clone();
-    Ok(s)
+    // a mod command acts with your rights: only the ones you already have come back
+    let mut skipped = Vec::new();
+    s.commands.retain(|c| {
+        let mine = current
+            .commands
+            .iter()
+            .any(|m| m.trigger == c.trigger && m.text == c.text);
+        // also as it reads with no words typed after it: "{1}/ban x" becomes "/ban x"
+        let moderates = [c.text.clone(), LiveApp::fill_command(&c.text, &[], "")]
+            .iter()
+            .any(|t| crate::moderation::parse_command(t).is_some());
+        if moderates && !mine {
+            skipped.push(c.trigger.clone());
+        }
+        mine || !moderates
+    });
+    Ok((s, skipped))
 }
 
 /// Copies what Settings > Cancel never puts back: sign-ins, what was found out about
@@ -237,7 +254,7 @@ mod tests {
         other.kick.token = "other-kick".into();
         other.twitch_client_id = "other-id".into();
         other.deepl_key = "other-deepl".into();
-        let restored = from_backup(&other, &text).unwrap();
+        let (restored, _) = from_backup(&other, &text).unwrap();
         assert_eq!(restored.bold_names, mine.bold_names);
         assert_eq!(restored.uploader_url, other.uploader_url);
         assert_eq!(restored.custom_player, other.custom_player);
@@ -307,9 +324,37 @@ mod tests {
         }
         // an older version's backup lacks the newer settings, and may have one that's gone
         let old = r#"{"bold_names": true, "timestamps": false, "gone_since": 1}"#;
-        let s = from_backup(&mine, old).unwrap();
+        let (s, _) = from_backup(&mine, old).unwrap();
         assert!(s.bold_names && !s.timestamps);
         // which account is used is part of the sign-in: "Off" stays off
         assert!(s.account == AccountMode::Off);
+    }
+
+    #[test]
+    fn a_restore_brings_no_new_mod_commands() {
+        let command = |trigger: &str, text: &str| CustomCommand {
+            trigger: trigger.into(),
+            text: text.into(),
+        };
+        let mine = Settings {
+            commands: vec![command("mine", "/ban {1}")],
+            ..Default::default()
+        };
+        let theirs = Settings {
+            commands: vec![
+                command("mine", "/ban {1}"),
+                command("hi", "hello {1}"),
+                command("bad", "/ban someone"),
+                command("hidden", "{1}/ban someone"),
+                command("split", "/b{2}an someone"),
+                command("args", "/timeout {1}"),
+            ],
+            ..Default::default()
+        };
+        let text = serde_json::to_string(&theirs).unwrap();
+        let (s, skipped) = from_backup(&mine, &text).unwrap();
+        let kept: Vec<_> = s.commands.iter().map(|c| c.trigger.as_str()).collect();
+        assert_eq!(kept, ["mine", "hi"]);
+        assert_eq!(skipped, ["bad", "hidden", "split", "args"]);
     }
 }

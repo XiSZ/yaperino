@@ -1549,7 +1549,12 @@ impl LiveApp {
         }) else {
             return text.to_string();
         };
-        let mut out = cmd.text.replace("{channel}", &channel);
+        Self::fill_command(&cmd.text, &args, &channel)
+    }
+
+    /// A custom command's text with its placeholders filled in.
+    fn fill_command(template: &str, args: &[&str], channel: &str) -> String {
+        let mut out = template.replace("{channel}", channel);
         for i in (1..=9).rev() {
             let rest = if args.len() >= i {
                 args[i - 1..].join(" ")

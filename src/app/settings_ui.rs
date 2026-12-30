@@ -3537,10 +3537,18 @@ impl LiveApp {
                 Ok(restored)
             });
             self.settings_ui.backup_message = match result {
-                Ok(restored) => {
+                Ok((restored, skipped)) => {
                     self.use_restored(restored);
                     self.settings_ui.backup_import.clear();
-                    "Restored. The settings from before are in a new backup.".to_string()
+                    let mut message =
+                        "Restored. The settings from before are in a new backup.".to_string();
+                    if !skipped.is_empty() {
+                        message += &format!(
+                            " Left out, because they run mod commands: {}. Add them again under Commands if they're yours.",
+                            skipped.join(", ")
+                        );
+                    }
+                    message
                 }
                 Err(e) => format!("Not restored: {e}"),
             };
