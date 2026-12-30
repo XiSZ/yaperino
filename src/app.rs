@@ -3107,6 +3107,11 @@ impl eframe::App for LiveApp {
         if own_bar {
             resize_edges(&ctx);
         }
+        // Settings > Emotes; focused: the main window or any other of Yaperino's (pop-outs)
+        let animate = self.settings.animate_emotes
+            && (!self.settings.animate_only_focused
+                || ctx.input(|i| i.raw.viewports.values().any(|v| v.focused == Some(true))));
+        crate::style::ANIMATE.store(animate, std::sync::atomic::Ordering::Relaxed);
         // Settings > Customization: theme, accent, font, zoom
         if self.applied_look.as_ref() != Some(&self.settings.appearance) {
             crate::style::apply(&ctx, &self.settings.appearance);

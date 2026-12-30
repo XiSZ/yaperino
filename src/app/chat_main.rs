@@ -2297,7 +2297,7 @@ impl LiveApp {
                                         .horizontal(|ui| {
                                             if let Some(url) = &c.image {
                                                 ui.add(
-                                                    egui::Image::new(url.as_str())
+                                                    crate::style::emote_image(ui.ctx(), url)
                                                         .fit_to_exact_size(Vec2::splat(22.0)),
                                                 );
                                             }

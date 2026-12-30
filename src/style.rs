@@ -4,6 +4,7 @@ use crate::chat::ChatLine;
 use crate::emotes::{self, Seg, Store};
 use egui::{Color32, FontData, FontDefinitions, FontFamily, RichText, Sense, Stroke, Vec2};
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 /// Font families: the UI and chat use Segoe UI (regular, like Chatterino on Windows);
@@ -1098,7 +1099,7 @@ pub fn chat_lines(
                     (None, Some(e)) => menu.on_hover_ui_at_pointer(|ui| {
                         ui.vertical_centered(|ui| {
                             ui.add(
-                                egui::Image::new(e.large_url()).max_size(Vec2::new(112.0, 112.0)),
+                                emote_image(ui.ctx(), &e.large_url()).max_size(Vec2::new(112.0, 112.0)),
                             );
                             ui.strong(&e.name);
                             ui.weak(format!("{} emote", e.provider.label()));
@@ -1302,7 +1303,7 @@ pub fn emote_menu_items(
     ui.set_min_width(200.0);
     ui.horizontal(|ui| {
         ui.add(
-            egui::Image::new(e.url.as_str())
+            emote_image(ui.ctx(), &e.url)
                 .fit_to_original_size(1.0)
                 .max_height(28.0)
                 .max_width(84.0),
@@ -1472,7 +1473,7 @@ fn draw_line(
                     for (set, version) in badges {
                         if let Some((url, title)) = store.badge(channel, set, version) {
                             let r = ui.add(
-                                egui::Image::new(url.as_str())
+                                emote_image(ui.ctx(), url)
                                     .fit_to_exact_size(Vec2::splat(emotes::BADGE_SIZE)),
                             );
                             if look.tooltips {
@@ -1525,7 +1526,7 @@ fn draw_line(
                         }
                         Seg::Emote(e) if look.emote_images => {
                             let r = ui.add(
-                                egui::Image::new(e.url.as_str())
+                                emote_image(ui.ctx(), &e.url)
                                     .fit_to_original_size(look.emote_scale)
                                     .max_height(emote_h),
                             );
@@ -1956,6 +1957,28 @@ pub fn platform_badge(
     resp
 }
 
+/// Whether animated emotes move now (Settings > Emotes); set at the start of every frame.
+pub static ANIMATE: AtomicBool = AtomicBool::new(true);
+
+/// An emote's picture. While animations are off it's the first frame as a plain texture:
+/// egui's own `Image` of a GIF or WebP asks for the next repaint on every frame it draws.
+pub fn emote_image<'a>(ctx: &egui::Context, url: &'a str) -> egui::Image<'a> {
+    let animated = ["gif", "webp"]
+        .iter()
+        .any(|ext| egui::load::has_extension(url, ext));
+    if animated && !ANIMATE.load(Ordering::Relaxed) {
+        let first = ctx.try_load_texture(
+            &format!("{url}#0"),
+            Default::default(),
+            egui::SizeHint::default(),
+        );
+        if let Ok(egui::load::TexturePoll::Ready { texture }) = first {
+            return egui::Image::from_texture(texture);
+        }
+    }
+    egui::Image::new(url)
+}
+
 /// One emote button in the emote menu; returns true when clicked.
 /// Wide emotes keep their shape (at most 28 px tall, 84 px wide) instead of being squeezed
 /// into a square. Returns the button (click: add; right-click: the emote's menu).
@@ -1967,7 +1990,7 @@ pub fn emote_button(ui: &mut egui::Ui, e: &emotes::Emote) -> egui::Response {
         ui.painter()
             .rect_filled(rect, 6.0, theme::c().accent.gamma_multiply(0.25));
     }
-    let img = egui::Image::new(e.url.as_str());
+    let img = emote_image(ui.ctx(), &e.url);
     let max = Vec2::splat(32.0);
     let size = img
         .load_for_size(ui.ctx(), max)
@@ -1984,6 +2007,35 @@ mod tests {
     use super::{prune_heights, retry_wait};
     use std::collections::{HashMap, HashSet};
     use std::time::Duration;
+
+    #[test]
+    fn emotes_stand_still_while_animations_are_off() {
+        let mut gif = Vec::new();
+        let delay = image::Delay::from_saturating_duration(Duration::from_millis(100));
+        let frame = || image::Frame::from_parts(image::RgbaImage::new(8, 4), 0, 0, delay);
+        image::codecs::gif::GifEncoder::new(&mut gif)
+            .encode_frames([frame(), frame()])
+            .unwrap();
+        let ctx = egui::Context::default();
+        egui_extras::install_image_loaders(&ctx);
+        ctx.include_bytes("bytes://emote.gif", gif);
+        let repaint_in = |animate| {
+            super::ANIMATE.store(animate, super::Ordering::Relaxed);
+            let mut delay = Duration::ZERO;
+            // the first frames ask for repaints of their own
+            for _ in 0..5 {
+                let mut out = ctx.run_ui(Default::default(), |ui| {
+                    ui.add(super::emote_image(ui.ctx(), "bytes://emote.gif"));
+                });
+                out.textures_delta.clear();
+                delay = out.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+            }
+            delay
+        };
+        assert!(repaint_in(true) < Duration::from_secs(1));
+        assert_eq!(repaint_in(false), Duration::MAX);
+        super::ANIMATE.store(true, super::Ordering::Relaxed);
+    }
 
     #[test]
     fn pruning_keeps_the_heights_of_lines_still_shown() {

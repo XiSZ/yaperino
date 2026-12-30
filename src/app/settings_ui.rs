@@ -1807,6 +1807,14 @@ impl LiveApp {
             &mut self.settings.emote_tooltips,
             "Show the emote name and source when hovering",
         );
+        ui.checkbox(&mut self.settings.animate_emotes, "Animate emotes");
+        ui.add_enabled(
+            self.settings.animate_emotes,
+            egui::Checkbox::new(
+                &mut self.settings.animate_only_focused,
+                "Animate emotes only while Yaperino is focused (uses less power)",
+            ),
+        );
         heading(ui, "Emote sources", TEXT);
         ui.label("Third-party emotes are found in chatterino7's order: the channel's FFZ, BTTV, 7TV, then the global ones.");
         let mut changed = false;

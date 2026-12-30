@@ -48,6 +48,9 @@ pub struct Settings {
     pub emote_scale: f32,
     pub show_emote_images: bool,
     pub emote_tooltips: bool,
+    /// Animated emotes move; only while one of Yaperino's windows is focused.
+    pub animate_emotes: bool,
+    pub animate_only_focused: bool,
     pub show_badges: bool,
     /// FFZ, BTTV, 7TV switched off.
     pub emotes_off: [bool; 3],
@@ -241,6 +244,8 @@ impl Default for Settings {
             emote_scale: 1.0,
             show_emote_images: true,
             emote_tooltips: true,
+            animate_emotes: true,
+            animate_only_focused: false,
             show_badges: true,
             emotes_off: [false; 3],
             recent_emotes: Vec::new(),

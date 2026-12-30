@@ -291,11 +291,12 @@ pub(super) fn emote_carousel(
                         );
                         match image {
                             Some(url) => {
-                                let img = egui::Image::new(url.as_str()).tint(if chosen {
-                                    Color32::WHITE
-                                } else {
-                                    Color32::from_white_alpha(150)
-                                });
+                                let img =
+                                    crate::style::emote_image(ui.ctx(), url).tint(if chosen {
+                                        Color32::WHITE
+                                    } else {
+                                        Color32::from_white_alpha(150)
+                                    });
                                 // keep the emote's shape: as big as fits, wide ones stay wide
                                 let size = img
                                     .load_for_size(ui.ctx(), picture.size())
