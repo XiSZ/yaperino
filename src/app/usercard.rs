@@ -7,6 +7,7 @@
 use super::*;
 use std::path::Path;
 use std::sync::mpsc::Receiver;
+use std::sync::{Arc, OnceLock};
 
 /// What a button on the card asks the chat window to do.
 pub enum CardAction {
@@ -19,6 +20,10 @@ pub enum CardAction {
     OpenChannel(String),
 }
 
+/// Chat log lines, read in the background (two weeks of a busy chat are many megabytes);
+/// empty until they're there. Shared, so popped-out messages get them too.
+type Logs = Arc<OnceLock<Vec<String>>>;
+
 pub struct UserCard {
     pub name: String,
     pub user_id: String,
@@ -30,7 +35,7 @@ pub struct UserCard {
     profile: Option<Result<Profile, String>>,
     rx: Option<Receiver<Result<Profile, String>>>,
     /// Their lines from the chat logs (newest last), read when the card opens.
-    logs: Vec<String>,
+    logs: Logs,
     /// Their earlier Twitch names (newest first), once loaded.
     names: Option<Result<Vec<crate::namehistory::OldName>, String>>,
     names_rx: Option<Receiver<Result<Vec<crate::namehistory::OldName>, String>>>,
@@ -68,12 +73,20 @@ impl LiveApp {
             channel: channel.clone(),
             profile: None,
             rx: None,
-            logs: Vec::new(),
+            logs: Logs::default(),
             names: None,
             names_rx: None,
         };
         if let Some(ch) = &channel {
-            card.logs = read_logs(&self.log_dir(), ch, &user.name, user.platform, 14, 200);
+            let (logs, ctx) = (card.logs.clone(), self.ctx.clone());
+            let (dir, ch, name, platform) =
+                (self.log_dir(), ch.clone(), user.name.clone(), user.platform);
+            std::thread::spawn(move || {
+                let _ = logs.set(read_logs(&dir, &ch, &name, platform, 14, 200));
+                ctx.request_repaint();
+            });
+        } else {
+            let _ = card.logs.set(Vec::new());
         }
         if self.demo {
             card.profile = Some(Ok(sample_profile(&user.name)));
@@ -544,10 +557,12 @@ impl LiveApp {
                     }
                     // their messages
                     ui.add_space(8.0);
+                    // not while they're still being read
+                    let no_logs = card.logs.get().is_some_and(Vec::is_empty);
                     pop_messages |= section_header(
                         ui,
                         "MESSAGES HERE",
-                        session.len() + card.logs.len(),
+                        session.len() + card.logs.get().map_or(0, Vec::len),
                     );
                     egui::Frame::new()
                         .fill(p.shade(10))
@@ -560,10 +575,10 @@ impl LiveApp {
                                 .max_height(220.0)
                                 .stick_to_bottom(true)
                                 .show(ui, |ui| {
-                                    for l in &card.logs {
+                                    for l in card.logs.get().into_iter().flatten() {
                                         ui.label(egui::RichText::new(l).small().color(p.tab_text));
                                     }
-                                    if session.is_empty() && card.logs.is_empty() {
+                                    if session.is_empty() && no_logs {
                                         ui.label(
                                             egui::RichText::new("Nothing from them here yet.")
                                                 .color(p.tab_text),
@@ -581,7 +596,7 @@ impl LiveApp {
                                     }
                                 });
                         });
-                    if card.logs.is_empty() && !logging {
+                    if no_logs && !logging {
                         ui.label(
                             egui::RichText::new(
                                 "Older messages: turn on chat logs in Settings > Moderation > Logs.",
@@ -627,7 +642,7 @@ pub struct UserLog {
     pub group: String,
     pub name: String,
     pub platform: Platform,
-    pub logs: Vec<String>,
+    logs: Logs,
     pub filter: String,
 }
 
@@ -683,7 +698,8 @@ impl LiveApp {
                 );
                 let q = w.filter.trim().to_lowercase();
                 let keep = |t: &str| q.is_empty() || t.to_lowercase().contains(&q);
-                let n = w.logs.iter().filter(|l| keep(l)).count()
+                let logs = w.logs.get().map_or(&[][..], Vec::as_slice);
+                let n = logs.iter().filter(|l| keep(l)).count()
                     + session.iter().filter(|(_, t)| keep(t)).count();
                 ui.weak(format!("{n} messages (chat logs, then this session)"));
                 ui.separator();
@@ -692,7 +708,7 @@ impl LiveApp {
                     .auto_shrink([false, false])
                     .stick_to_bottom(true)
                     .show(ui, |ui| {
-                        for l in w.logs.iter().filter(|l| keep(l)) {
+                        for l in logs.iter().filter(|l| keep(l)) {
                             ui.label(egui::RichText::new(l).small().color(p.tab_text));
                         }
                         for (time, text) in session.iter().filter(|(_, t)| keep(t)) {
