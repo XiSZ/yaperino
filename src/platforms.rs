@@ -77,7 +77,7 @@ pub struct Links {
     pub tiktok: String,
     /// Found automatically (shown as a guess until the person confirms or edits it).
     pub guessed: bool,
-    /// The lookup has run for this channel.
+    /// The lookup has run for this channel, and every site answered.
     pub searched: bool,
     /// Where the links came from, e.g. "Twitch profile", "Kick profile", "same name".
     pub found_from: String,
@@ -102,6 +102,24 @@ impl Links {
     }
     pub fn is_empty(&self) -> bool {
         self.kick.is_empty() && self.youtube.is_empty() && self.tiktok.is_empty()
+    }
+    /// What is known after a new lookup: one that got every answer replaces `self`, one that
+    /// didn't only adds what was missing.
+    pub fn updated(self, new: Links) -> Links {
+        if new.searched {
+            return new;
+        }
+        let mut l = self;
+        for p in Platform::ALL {
+            if l.get(p).is_empty() && !new.get(p).is_empty() {
+                l.set(p, new.get(p).to_string());
+                l.guessed |= new.guessed;
+                if l.found_from.is_empty() {
+                    l.found_from = new.found_from.clone();
+                }
+            }
+        }
+        l
     }
 }
 
@@ -756,29 +774,31 @@ pub fn tiktok_live(user: &str) -> Result<Option<Stream>, String> {
     }))
 }
 
+/// The page behind a name, None when the site says there is none. Any other answer (too many
+/// requests, a server problem) says nothing about the name: an error.
+fn page_of((status, body): (u16, String)) -> Result<Option<String>, String> {
+    match status {
+        200 => Ok(Some(body)),
+        400 | 404 => Ok(None),
+        s => Err(format!("answered {s}")),
+    }
+}
+
 /// Does a TikTok user exist (for guessing links)?
-pub fn tiktok_exists(user: &str) -> bool {
-    get_text(
-        &format!("{TIKTOK_ROOM}{}", user.trim_start_matches('@')),
-        None,
-    )
-    .ok()
-    .and_then(|(s, b)| (s == 200).then_some(b))
-    .and_then(|b| serde_json::from_str::<Value>(&b).ok())
-    .and_then(|v| {
-        v.get("data")
-            .and_then(|d| d.get("user"))
-            .and_then(|u| u.get("uniqueId"))
-            .cloned()
-    })
-    .is_some()
+pub fn tiktok_exists(user: &str) -> Result<bool, String> {
+    let url = format!("{TIKTOK_ROOM}{}", user.trim_start_matches('@'));
+    let Some(body) = page_of(get_text(&url, None)?)? else {
+        return Ok(false);
+    };
+    // too many requests: an empty page
+    let v: Value = serde_json::from_str(&body).map_err(|e| e.to_string())?;
+    Ok(v.pointer("/data/user/uniqueId").is_some())
 }
 
 /// Does a YouTube @handle exist?
-pub fn youtube_exists(handle: &str) -> bool {
-    get_text(&youtube_url(handle), Some("SOCS=CAI; CONSENT=YES+1"))
-        .map(|(s, _)| s == 200)
-        .unwrap_or(false)
+pub fn youtube_exists(handle: &str) -> Result<bool, String> {
+    let page = get_text(&youtube_url(handle), Some("SOCS=CAI; CONSENT=YES+1"))?;
+    Ok(page_of(page)?.is_some())
 }
 
 // ------------------------------------------------------------------ finding a streamer everywhere
@@ -816,16 +836,13 @@ pub fn twitch_socials(login: &str) -> Result<Vec<String>, String> {
 }
 
 /// Does a Twitch channel exist (IVR, as the live check uses)?
-pub fn twitch_exists(login: &str) -> bool {
-    get_text(
-        &format!("{}{}", crate::fetch::IVR_URL, login.to_lowercase()),
-        None,
-    )
-    .ok()
-    .and_then(|(s, b)| (s == 200).then_some(b))
-    .and_then(|b| serde_json::from_str::<Value>(&b).ok())
-    .and_then(|v| v.as_array().map(|a| !a.is_empty()))
-    .unwrap_or(false)
+pub fn twitch_exists(login: &str) -> Result<bool, String> {
+    let url = format!("{}{}", crate::fetch::IVR_URL, login.to_lowercase());
+    let Some(body) = page_of(get_text(&url, None)?)? else {
+        return Ok(false);
+    };
+    let v: Value = serde_json::from_str(&body).map_err(|e| e.to_string())?;
+    Ok(v.as_array().is_some_and(|a| !a.is_empty()))
 }
 
 /// A profile link -> (platform, channel name): youtube.com/channel/UC..., /@handle,
@@ -866,11 +883,17 @@ pub fn parse_social(url: &str) -> Option<(Platform, String)> {
 /// 1. Twitch profile links (confirmed),
 /// 2. Kick profile links,
 /// 3. the same name on the other platforms (a guess, shown as such).
+///
+/// `searched` stays false when a site didn't answer: what it has is still missing.
 pub fn discover_from(platform: Platform, name: &str) -> Links {
-    let mut links = Links {
-        searched: true,
-        ..Default::default()
-    };
+    fn answer<T: Default>(r: Result<T, String>, all_answered: &mut bool) -> T {
+        r.unwrap_or_else(|_| {
+            *all_answered = false;
+            T::default()
+        })
+    }
+    let mut all_answered = true;
+    let mut links = Links::default();
     links.set(platform, name.to_string());
     let mut sources: Vec<&str> = Vec::new();
     let mut guessed = false;
@@ -880,9 +903,9 @@ pub fn discover_from(platform: Platform, name: &str) -> Links {
     if platform != Platform::Twitch
         && !bare.is_empty()
         && !bare.starts_with("uc")
-        && twitch_exists(&bare)
+        && answer(twitch_exists(&bare), &mut all_answered)
     {
-        let socials = twitch_socials(&bare).unwrap_or_default();
+        let socials = answer(twitch_socials(&bare), &mut all_answered);
         let links_back = socials
             .iter()
             .filter_map(|s| parse_social(s))
@@ -895,17 +918,16 @@ pub fn discover_from(platform: Platform, name: &str) -> Links {
         }
     }
     if !links.twitch.is_empty() {
-        if let Ok(socials) = twitch_socials(&links.twitch) {
-            let mut any = false;
-            for (p, n) in socials.iter().filter_map(|s| parse_social(s)) {
-                if p != Platform::Twitch && links.get(p).is_empty() {
-                    links.set(p, n);
-                    any = true;
-                }
+        let socials = answer(twitch_socials(&links.twitch), &mut all_answered);
+        let mut any = false;
+        for (p, n) in socials.iter().filter_map(|s| parse_social(s)) {
+            if p != Platform::Twitch && links.get(p).is_empty() {
+                links.set(p, n);
+                any = true;
             }
-            if any {
-                sources.push("Twitch profile");
-            }
+        }
+        if any {
+            sources.push("Twitch profile");
         }
     }
 
@@ -918,7 +940,7 @@ pub fn discover_from(platform: Platform, name: &str) -> Links {
         bare.clone()
     };
     if !kick_name.is_empty() {
-        if let Ok(Some(k)) = kick_info(&kick_name) {
+        if let Some(k) = answer(kick_info(&kick_name), &mut all_answered) {
             if links.kick.is_empty() {
                 links.kick = k.slug;
                 guessed |= platform != Platform::Kick;
@@ -945,11 +967,13 @@ pub fn discover_from(platform: Platform, name: &str) -> Links {
         links.twitch.clone()
     };
     if !base.is_empty() && !base.starts_with("uc") {
-        if links.youtube.is_empty() && youtube_exists(&format!("@{base}")) {
+        if links.youtube.is_empty()
+            && answer(youtube_exists(&format!("@{base}")), &mut all_answered)
+        {
             links.youtube = format!("@{base}");
             guessed = true;
         }
-        if links.tiktok.is_empty() && tiktok_exists(&base) {
+        if links.tiktok.is_empty() && answer(tiktok_exists(&base), &mut all_answered) {
             links.tiktok = base.clone();
             guessed = true;
         }
@@ -958,14 +982,11 @@ pub fn discover_from(platform: Platform, name: &str) -> Links {
         sources.push("same name (please check)");
     }
     links.guessed = guessed;
+    links.searched = all_answered;
     links.found_from = sources.join(", ");
     links
 }
 
-/// Finds a Twitch streamer's other channels.
-pub fn discover(twitch_login: &str) -> Links {
-    discover_from(Platform::Twitch, twitch_login)
-}
 /// Live streams on the other platforms for linked channels; `group` = the Twitch login.
 pub struct OtherLive {
     pub streams: Vec<Stream>,
@@ -1187,6 +1208,39 @@ mod tests {
             .iter()
             .take(20)
             .all(|&i| last[i] == Some(first)));
+    }
+
+    #[test]
+    fn a_lookup_without_every_answer_only_fills_gaps() {
+        assert_eq!(page_of((200, "x".into())), Ok(Some("x".into())));
+        assert_eq!(page_of((404, String::new())), Ok(None));
+        assert!(page_of((429, String::new())).is_err());
+
+        let known = Links {
+            twitch: "a".into(),
+            kick: "mine".into(),
+            searched: true,
+            ..Default::default()
+        };
+        let found = Links {
+            twitch: "a".into(),
+            kick: "a".into(),
+            tiktok: "a".into(),
+            guessed: true,
+            found_from: "same name".into(),
+            ..Default::default()
+        };
+        let l = known.clone().updated(found.clone());
+        assert_eq!((&*l.kick, &*l.tiktok), ("mine", "a"));
+        // a channel set by hand isn't looked up again by itself
+        assert!(l.guessed && l.searched);
+        // nothing known yet: looked up again later
+        assert!(!Links::default().updated(found.clone()).searched);
+        let complete = Links {
+            searched: true,
+            ..found
+        };
+        assert_eq!(known.updated(complete.clone()), complete);
     }
 
     /// A failed check says "unsure", also in the rounds that don't ask again.

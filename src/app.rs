@@ -1934,7 +1934,8 @@ impl LiveApp {
             return;
         }
         for n in names {
-            if self.settings.matched.contains_key(n)
+            // one that a site didn't answer for is tried again once per start
+            if self.settings.matched.get(n).is_some_and(|l| l.searched)
                 || self.settings.links.contains_key(n)
                 || !self.match_queued.insert(n.clone())
             {
@@ -2004,15 +2005,25 @@ impl LiveApp {
                 },
                 SideMsg::Matched(name, l) => {
                     self.matching = self.matching.saturating_sub(1);
-                    self.settings.matched.insert(name, l);
+                    let known = self.settings.matched.get(&name).cloned();
+                    let l = known.unwrap_or_default().updated(l);
+                    if l.searched || !l.is_empty() {
+                        self.settings.matched.insert(name, l);
+                    }
                 }
                 SideMsg::Discovered(g, l) => {
+                    let all_answered = l.searched;
+                    let known = self.settings.links.get(&g);
+                    let known = known.or_else(|| self.settings.matched.get(&g)).cloned();
+                    let l = known.unwrap_or_default().updated(l);
                     let found: Vec<String> = Platform::ALL
                         .iter()
                         .filter(|p| !l.get(**p).is_empty())
                         .map(|p| format!("{} {}", p.label(), l.get(*p)))
                         .collect();
-                    let note = if found.len() <= 1 {
+                    let note = if found.len() <= 1 && !all_answered {
+                        "Nothing found on other platforms yet.".to_string()
+                    } else if found.len() <= 1 {
                         "Not found on other platforms. Right-click the stream > Platforms.. to add them.".to_string()
                     } else {
                         format!(
@@ -2026,6 +2037,14 @@ impl LiveApp {
                         )
                     };
                     self.push_to(&g, ChatLine::System(note));
+                    if !all_answered {
+                        self.push_to(
+                            &g,
+                            ChatLine::System(
+                                "Not every site answered. To look again: right-click the stream > Platforms.. > Find automatically.".into(),
+                            ),
+                        );
+                    }
                     self.settings.links.insert(g.clone(), l.clone());
                     // a Kick/YouTube/TikTok tab that found its Twitch channel joins it too
                     if !l.twitch.is_empty() {
@@ -2393,9 +2412,9 @@ impl LiveApp {
         }
         if find {
             let (tx, ctx2, g) = (self.side_tx.clone(), ctx.clone(), group.clone());
-            self.settings.links.remove(&group);
             std::thread::spawn(move || {
-                let l = platforms::discover(&g);
+                let (primary, name) = tab_primary(&g);
+                let l = platforms::discover_from(primary, &name);
                 let _ = tx.send(SideMsg::Discovered(g, l));
                 ctx2.request_repaint();
             });
