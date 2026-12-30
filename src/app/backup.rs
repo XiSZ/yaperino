@@ -39,8 +39,20 @@ pub fn to_backup(s: &Settings) -> Result<String, String> {
 
 /// Settings from a backup file's text, keeping the sign-ins of `current`.
 pub fn from_backup(current: &Settings, text: &str) -> Result<Settings, String> {
-    let mut s: Settings =
-        serde_json::from_str(text).map_err(|e| format!("not a Yaperino settings backup ({e})"))?;
+    let no = |e: String| format!("not a Yaperino settings backup ({e})");
+    let v: serde_json::Value = serde_json::from_str(text).map_err(|e| no(e.to_string()))?;
+    // missing settings get their defaults, so any JSON would read as a backup and reset
+    // everything. Most names in a real one are settings, also when it's from another version.
+    let known = serde_json::to_value(Settings::default()).map_err(|e| e.to_string())?;
+    let names = v.as_object().map(|o| o.len()).unwrap_or(0);
+    let ours = v
+        .as_object()
+        .map_or(0, |o| o.keys().filter(|k| known.get(k).is_some()).count());
+    if ours == 0 || ours * 2 < names {
+        return Err(no("no Yaperino settings in it".into()));
+    }
+    let mut s: Settings = serde_json::from_value(v).map_err(|e| no(e.to_string()))?;
+    s.account = current.account;
     s.device = current.device.clone();
     s.twitch_accounts = current.twitch_accounts.clone();
     s.current_twitch = current.current_twitch.clone();
@@ -188,5 +200,29 @@ mod tests {
         assert_eq!(restored.twitch_client_id, "other-id");
         assert_eq!(restored.deepl_key, "other-deepl");
         assert!(from_backup(&other, "not json").is_err());
+    }
+
+    #[test]
+    fn only_a_settings_backup_is_restored() {
+        let mine = Settings {
+            account: AccountMode::Off,
+            ..Default::default()
+        };
+        for other in [
+            "{}",
+            "[]",
+            "null",
+            r#"{"name": "x", "version": 1}"#,
+            // another app's settings that share a name
+            r#"{"appearance": {}, "editor": 1, "window": 2}"#,
+        ] {
+            assert!(from_backup(&mine, other).is_err(), "{other}");
+        }
+        // an older version's backup lacks the newer settings, and may have one that's gone
+        let old = r#"{"bold_names": true, "timestamps": false, "gone_since": 1}"#;
+        let s = from_backup(&mine, old).unwrap();
+        assert!(s.bold_names && !s.timestamps);
+        // which account is used is part of the sign-in: "Off" stays off
+        assert!(s.account == AccountMode::Off);
     }
 }

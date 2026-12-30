@@ -479,6 +479,25 @@ impl LiveApp {
         }
     }
 
+    /// Switches to a restored backup's settings, with its tabs and pop-outs.
+    fn use_restored(&mut self, restored: Settings) {
+        self.settings = restored;
+        // Cancel goes back to the restored settings, not to the ones before
+        self.settings_ui.backup = None;
+        let s = &self.settings;
+        let has_tabs = !(s.tabs.is_empty()
+            && s.popups.is_empty()
+            && s.open_tabs.is_empty()
+            && s.open_pages.is_empty());
+        // a backup without tabs leaves the open ones alone
+        if s.restore_tabs && has_tabs {
+            self.reopen_tabs();
+        }
+        self.emotes.off = self.settings.emotes_off;
+        self.resort();
+        self.save_now = true;
+    }
+
     /// The window's contents; Some(true) = Ok, Some(false) = Cancel.
     fn settings_body(&mut self, ui: &mut egui::Ui) -> Option<bool> {
         let mut done = None;
@@ -3457,6 +3476,7 @@ impl LiveApp {
             });
         });
         if backup_now {
+            self.remember_tabs();
             self.settings_ui.backup_message =
                 match super::backup::write_backup(&self.settings, false) {
                     Ok(p) => format!("Backed up to {}", p.display()),
@@ -3467,10 +3487,16 @@ impl LiveApp {
             let result = std::fs::read_to_string(&path)
                 .map_err(|e| format!("{}: {e}", path.display()))
                 .and_then(|text| super::backup::from_backup(&self.settings, &text));
+            // the settings in use go only when they're safe in a backup
+            self.remember_tabs();
+            let result = result.and_then(|restored| {
+                super::backup::write_backup(&self.settings, false)
+                    .map_err(|e| format!("the current settings couldn't be backed up ({e})"))?;
+                Ok(restored)
+            });
             self.settings_ui.backup_message = match result {
                 Ok(restored) => {
-                    let _ = super::backup::write_backup(&self.settings, false);
-                    self.settings = restored;
+                    self.use_restored(restored);
                     self.settings_ui.backup_import.clear();
                     "Restored. The settings from before are in a new backup.".to_string()
                 }

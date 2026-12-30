@@ -758,58 +758,7 @@ impl LiveApp {
             app.load_kick_account();
             // reopen the tabs (with their splits) of last time
             if app.settings.restore_tabs {
-                if !app.settings.tabs.is_empty() || !app.settings.popups.is_empty() {
-                    // each tab and pop-out exactly as it was: its chats are joined, and the
-                    // tab itself is put back as saved (opening a channel that's already in
-                    // another tab used to merge the rest of the tab into that one)
-                    let names: HashMap<String, String> =
-                        app.settings.open_tabs.iter().cloned().collect();
-                    let join = |app: &mut LiveApp, splits: &[String]| {
-                        for key in splits {
-                            let name = names
-                                .get(key)
-                                .cloned()
-                                .unwrap_or_else(|| tab_primary(key).1);
-                            app.open_chat(key, &name);
-                        }
-                    };
-                    app.restoring = true;
-                    for page in app.settings.tabs.clone() {
-                        join(&mut app, &page.splits);
-                        app.pages.push(page);
-                    }
-                    for w in app.settings.popups.clone() {
-                        if w.page.splits.is_empty() {
-                            continue;
-                        }
-                        join(&mut app, &w.page.splits);
-                        let id = app.next_popup;
-                        app.next_popup += 1;
-                        if let (Some(pos), Some(size)) = (w.pos, w.size) {
-                            app.popup_start.insert(id, (pos, size));
-                        }
-                        app.popups.push((id, w.page));
-                    }
-                    app.restoring = false;
-                    let shown = &app.settings.active_tab;
-                    app.active_page = app
-                        .pages
-                        .iter()
-                        .position(|pg| !shown.is_empty() && pg.splits.first() == Some(shown))
-                        .unwrap_or(0);
-                } else if app.settings.open_pages.is_empty() {
-                    for (key, name) in app.settings.open_tabs.clone() {
-                        app.open_chat(&key, &name);
-                    }
-                } else {
-                    for page in app.settings.open_pages.clone() {
-                        for (n, (key, name)) in page.iter().enumerate() {
-                            app.open_split_next = n > 0;
-                            app.open_chat(key, name);
-                        }
-                    }
-                    app.active_page = 0;
-                }
+                app.reopen_tabs();
             }
             if app.settings.account == AccountMode::Off {
                 app.refresh();
@@ -826,6 +775,109 @@ impl LiveApp {
             });
         }
         app
+    }
+
+    /// Opens the tabs, splits and pop-outs in the settings: at start, and after a settings
+    /// backup is restored. Tabs open now that aren't in them close; a chat in both keeps its
+    /// messages.
+    fn reopen_tabs(&mut self) {
+        self.pages.clear();
+        self.popups.clear();
+        self.popup_rects.clear();
+        self.popup_start.clear();
+        self.renaming = None;
+        self.change_channel = None;
+        self.split_target = None;
+        self.open_split_next = false;
+        if !self.settings.tabs.is_empty() || !self.settings.popups.is_empty() {
+            // each tab and pop-out exactly as it was: its chats are joined, and the
+            // tab itself is put back as saved (opening a channel that's already in
+            // another tab used to merge the rest of the tab into that one)
+            let names: HashMap<String, String> = self.settings.open_tabs.iter().cloned().collect();
+            let join = |app: &mut LiveApp, splits: &[String]| {
+                for key in splits {
+                    let name = names
+                        .get(key)
+                        .cloned()
+                        .unwrap_or_else(|| tab_primary(key).1);
+                    app.open_chat(key, &name);
+                }
+            };
+            self.restoring = true;
+            for page in self.settings.tabs.clone() {
+                join(self, &page.splits);
+                self.pages.push(page);
+            }
+            for w in self.settings.popups.clone() {
+                if w.page.splits.is_empty() {
+                    continue;
+                }
+                join(self, &w.page.splits);
+                let id = self.next_popup;
+                self.next_popup += 1;
+                if let (Some(pos), Some(size)) = (w.pos, w.size) {
+                    self.popup_start.insert(id, (pos, size));
+                }
+                self.popups.push((id, w.page));
+            }
+            self.restoring = false;
+            let shown = &self.settings.active_tab;
+            self.active_page = self
+                .pages
+                .iter()
+                .position(|pg| !shown.is_empty() && pg.splits.first() == Some(shown))
+                .unwrap_or(0);
+        } else if self.settings.open_pages.is_empty() {
+            for (key, name) in self.settings.open_tabs.clone() {
+                self.open_chat(&key, &name);
+            }
+        } else {
+            for page in self.settings.open_pages.clone() {
+                for (n, (key, name)) in page.iter().enumerate() {
+                    self.open_split_next = n > 0;
+                    self.open_chat(key, name);
+                }
+            }
+            self.active_page = 0;
+        }
+        for i in (0..self.chats.len()).rev() {
+            let has = |pg: &TabPage| pg.splits.contains(&self.chats[i].login);
+            if !self.pages.iter().any(has) && !self.popups.iter().any(|(_, pg)| has(pg)) {
+                self.close_chat(i);
+            }
+        }
+    }
+
+    /// Puts the open tabs, splits and pop-outs into the settings, as they're saved.
+    fn remember_tabs(&mut self) {
+        self.settings.open_tabs = self
+            .chats
+            .iter()
+            .map(|t| (t.login.clone(), t.display.clone()))
+            .collect();
+        // tabs with their splits and names, the one shown, and the pop-out windows
+        self.settings.tabs = self.pages.clone();
+        self.settings.active_tab = self
+            .pages
+            .get(self.active_page)
+            .and_then(|pg| pg.splits.first().cloned())
+            .unwrap_or_default();
+        self.settings.popups = self
+            .popups
+            .iter()
+            .map(|(id, page)| {
+                let r = self
+                    .popup_rects
+                    .get(id)
+                    .or_else(|| self.popup_start.get(id));
+                SavedPopup {
+                    page: page.clone(),
+                    pos: r.map(|r| r.0),
+                    size: r.map(|r| r.1),
+                }
+            })
+            .collect();
+        self.settings.open_pages.clear();
     }
 
     // --------------------------------------------------------------- account
@@ -3055,34 +3107,7 @@ impl eframe::App for LiveApp {
             }
         }
         if !self.demo {
-            self.settings.open_tabs = self
-                .chats
-                .iter()
-                .map(|t| (t.login.clone(), t.display.clone()))
-                .collect();
-            // tabs with their splits and names, the one shown, and the pop-out windows
-            self.settings.tabs = self.pages.clone();
-            self.settings.active_tab = self
-                .pages
-                .get(self.active_page)
-                .and_then(|pg| pg.splits.first().cloned())
-                .unwrap_or_default();
-            self.settings.popups = self
-                .popups
-                .iter()
-                .map(|(id, page)| {
-                    let r = self
-                        .popup_rects
-                        .get(id)
-                        .or_else(|| self.popup_start.get(id));
-                    SavedPopup {
-                        page: page.clone(),
-                        pos: r.map(|r| r.0),
-                        size: r.map(|r| r.1),
-                    }
-                })
-                .collect();
-            self.settings.open_pages.clear();
+            self.remember_tabs();
             eframe::set_value(storage, eframe::APP_KEY, &self.settings);
         }
     }
