@@ -286,7 +286,14 @@ impl JoinQueue {
     }
 }
 
+/// One command per message: a line break in a channel name (from a settings backup someone
+/// else made, say) would start another one, sent as the signed-in account.
+fn one_line(line: String) -> String {
+    line.replace(['\r', '\n'], " ")
+}
+
 fn text(ws: &mut crate::ws::Ws, line: String) -> Result<(), String> {
+    let line = one_line(line);
     if !line.starts_with("PASS ") {
         debug_irc(">", &line);
     }
@@ -896,6 +903,12 @@ fn windows_offset() -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_channel_name_cannot_start_another_command() {
+        let line = one_line("JOIN #a\r\nPRIVMSG #b :hi".into());
+        assert!(!line.contains(['\r', '\n']));
+    }
 
     #[test]
     fn backoff_resets_after_a_long_session() {
