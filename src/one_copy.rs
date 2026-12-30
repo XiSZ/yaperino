@@ -58,15 +58,19 @@ pub fn claim(dir: &Path, patience: Duration) -> Claim {
                 AllowSetForegroundWindow(ASFW_ANY);
             }
             asked = std::fs::write(&show, "").is_ok();
-        } else if !show.exists() {
-            // a little longer: a copy that was just closing may have answered
-            if shown.get_or_insert_with(Instant::now).elapsed() > Duration::from_secs(3) {
-                return Claim::Shown;
-            }
+        } else if shown.is_none() && !show.exists() {
+            shown = Some(Instant::now());
         }
-        if start.elapsed() > patience {
-            let _ = std::fs::remove_file(&show);
-            return Claim::Stuck;
+        match shown {
+            // a little longer: a copy that was just closing may have answered
+            Some(at) if at.elapsed() > Duration::from_secs(3) => return Claim::Shown,
+            // it answered, so it isn't stuck, even if the patience runs out now
+            Some(_) => {}
+            None if start.elapsed() > patience => {
+                let _ = std::fs::remove_file(&show);
+                return Claim::Stuck;
+            }
+            None => {}
         }
         std::thread::sleep(Duration::from_millis(100));
     }
@@ -137,7 +141,8 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(20));
             }
         });
-        assert!(matches!(claim(&dir, Duration::from_secs(20)), Claim::Shown));
+        // answering counts even when the patience runs out while we wait a little longer
+        assert!(matches!(claim(&dir, Duration::from_secs(1)), Claim::Shown));
         answers.join().unwrap();
         // an update: the old copy is still closing
         let closing = std::thread::spawn(move || {
