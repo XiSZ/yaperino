@@ -309,6 +309,38 @@ pub fn curl_secret_body(
     }
 }
 
+/// A form POST whose header is secret too (Kick's token revoke): header and body both go to
+/// curl.exe as a config on stdin (-K -). Neither may hold quotes or backslashes.
+pub fn curl_secret_post(url: &str, authorization: &str, body: &str) -> Result<u16, String> {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    let exe = system_curl().ok_or("curl.exe not found")?;
+    let mut cmd = Command::new(exe);
+    cmd.args(["-s", "--max-time", "20", "-A", BROWSER_UA])
+        .args(["-w", "\n%{http_code}", "-K", "-"])
+        .arg(url)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    let mut child = cmd.spawn().map_err(|e| e.to_string())?;
+    if let Some(mut stdin) = child.stdin.take() {
+        let config =
+            format!("header = \"Authorization: {authorization}\"\ndata-raw = \"{body}\"\n");
+        let _ = stdin.write_all(config.as_bytes());
+    }
+    let out = child.wait_with_output().map_err(|e| e.to_string())?;
+    let text = String::from_utf8_lossy(&out.stdout).to_string();
+    match text.rsplit('\n').next().unwrap_or("").trim().parse::<u16>() {
+        Ok(0) | Err(_) => Err("no answer (network?)".into()),
+        Ok(c) => Ok(c),
+    }
+}
+
 fn get_text(url: &str, cookie: Option<&str>) -> Result<(u16, String), String> {
     let headers: Vec<(&str, &str)> = cookie.map(|c| vec![("Cookie", c)]).unwrap_or_default();
     if let Some(r) = curl("GET", url, &headers, None) {

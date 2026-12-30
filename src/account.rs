@@ -316,6 +316,37 @@ fn is_temporary(status: u16) -> bool {
     matches!(status, 408 | 429 | 500..)
 }
 
+/// Only a device login is this app's own: a pasted one has no refresh token, and Chatterino
+/// may still be using the very same token.
+fn revocable(saved: &SavedDevice) -> bool {
+    !saved.refresh.is_empty() && !saved.token.is_empty() && crate::secret::is_usable(&saved.token)
+}
+
+fn send_revoke(client_id: &str, token: &str) -> Option<u16> {
+    agent()
+        .post("https://id.twitch.tv/oauth2/revoke")
+        .send_form([("client_id", client_id), ("token", token)])
+        .ok()
+        .map(|r| r.status().as_u16())
+}
+
+/// Ends a device sign-in at Twitch after signing out here, in the background: a failure never
+/// holds up signing out.
+pub fn revoke(saved: SavedDevice) {
+    if !revocable(&saved) {
+        return;
+    }
+    std::thread::spawn(move || {
+        // an account not in use may hold an ended token (400): renew it, so that the
+        // sign-in behind it is ended too
+        if send_revoke(&saved.client_id, &saved.token) == Some(400) {
+            if let Ok(renewed) = device_refresh(&saved) {
+                send_revoke(&renewed.client_id, &renewed.token);
+            }
+        }
+    });
+}
+
 /// Renews a device-login token with its refresh token.
 fn device_refresh(saved: &SavedDevice) -> Result<SavedDevice, Problem> {
     let temporary = |e: ureq::Error| Problem::Temporary(format!("Couldn't renew the sign-in: {e}"));
@@ -405,6 +436,20 @@ pub fn test_account() -> Option<Account> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pasted_login_is_not_revoked() {
+        let pasted = SavedDevice {
+            token: "abc".into(),
+            ..Default::default()
+        };
+        assert!(!revocable(&pasted));
+        let device = SavedDevice {
+            refresh: "r".into(),
+            ..pasted
+        };
+        assert!(revocable(&device));
+    }
 
     #[test]
     fn parses_chatterino_login_info() {

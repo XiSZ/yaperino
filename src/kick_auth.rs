@@ -207,6 +207,41 @@ fn post_form(url: &str, body: &str) -> Result<Value, String> {
     }
 }
 
+const REVOKE: &str = "https://id.kick.com/oauth/revoke";
+
+/// "Basic base64(id:secret)", the header Kick's revoke wants.
+fn basic(id: &str, secret: &str) -> String {
+    let mut b = crate::youtube_auth::b64url(format!("{id}:{secret}").as_bytes())
+        .replace('-', "+")
+        .replace('_', "/");
+    while !b.len().is_multiple_of(4) {
+        b.push('=');
+    }
+    format!("Basic {b}")
+}
+
+/// Tells Kick to end the developer app's tokens after signing out here, in the background: a
+/// failure never holds up signing out. The kick.com web session is a browser cookie and is only
+/// forgotten here.
+pub fn revoke(saved: KickSaved) {
+    if saved.token.is_empty() && saved.refresh.is_empty() {
+        return;
+    }
+    std::thread::spawn(move || {
+        let auth = basic(&saved.client_id, &saved.client_secret);
+        let tokens = [
+            (&saved.refresh, "refresh_token"),
+            (&saved.token, "access_token"),
+        ];
+        for (token, hint) in tokens {
+            if !token.is_empty() && crate::secret::is_usable(token) {
+                let body = form(&[("token", token), ("token_type_hint", hint)]);
+                let _ = crate::platforms::curl_secret_post(REVOKE, &auth, &body);
+            }
+        }
+    });
+}
+
 fn take_tokens(saved: &mut KickSaved, v: &Value) {
     saved.token = v
         .get("access_token")
@@ -395,6 +430,35 @@ mod tests {
         })
         .unwrap();
         assert_eq!((&*s.token, spent), ("o2", vec!["x1".to_string()]));
+    }
+
+    #[test]
+    fn revoke_header_and_body_reach_the_server() {
+        use std::io::{Read, Write};
+        assert_eq!(basic("ab", "b"), "Basic YWI6Yg==");
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = String::new();
+            let mut buf = [0; 1024];
+            while !request.ends_with("token=abc%3D") {
+                let n = stream.read(&mut buf).unwrap();
+                assert!(n > 0, "request cut off");
+                request.push_str(&String::from_utf8_lossy(&buf[..n]));
+            }
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                .unwrap();
+            request
+        });
+        let body = form(&[("token", "abc=")]);
+        let status = crate::platforms::curl_secret_post(&url, &basic("ab", "b"), &body);
+        assert_eq!(status, Ok(200));
+        let request = server.join().unwrap();
+        assert!(request.starts_with("POST / "), "{request}");
+        assert!(request.contains("Authorization: Basic YWI6Yg==\r\n"));
+        assert!(request.contains("application/x-www-form-urlencoded"));
     }
 
     #[test]

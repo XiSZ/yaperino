@@ -216,7 +216,22 @@ fn agent() -> ureq::Agent {
         .into()
 }
 
-fn b64url(data: &[u8]) -> String {
+/// Tells Google to end the sign-in after signing out here, in the background: a failure never
+/// holds up signing out. Google then ends every sign-in made with the same Google app, on other
+/// PCs too. The youtube.com web session is a browser cookie and is only forgotten here.
+pub fn revoke(saved: YouTubeSaved) {
+    let token = saved.refresh_token;
+    if token.is_empty() || !crate::secret::is_usable(&token) {
+        return;
+    }
+    std::thread::spawn(move || {
+        let _ = agent()
+            .post("https://oauth2.googleapis.com/revoke")
+            .send_form([("token", token.as_str())]);
+    });
+}
+
+pub(crate) fn b64url(data: &[u8]) -> String {
     const A: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
     let mut out = String::new();
     for chunk in data.chunks(3) {

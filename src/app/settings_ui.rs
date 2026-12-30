@@ -1179,6 +1179,11 @@ impl LiveApp {
             action = Some(AccountMode::Device);
         }
         if let Some(name) = remove_account {
+            for gone in &self.settings.twitch_accounts {
+                if gone.username == name {
+                    crate::account::revoke(gone.clone());
+                }
+            }
             self.settings.twitch_accounts.retain(|a| a.username != name);
             if self.settings.current_twitch == name {
                 self.settings.current_twitch.clear();
@@ -1302,7 +1307,7 @@ impl LiveApp {
 
         // ---- apply
         if kick_sign_out {
-            self.settings.kick = Default::default();
+            crate::kick_auth::revoke(std::mem::take(&mut self.settings.kick));
             crate::weblogin::forget("kick");
             crate::forget_settings_copies();
             self.save_now = true;
@@ -1393,7 +1398,7 @@ impl LiveApp {
             });
         }
         if yt_sign_out {
-            self.settings.youtube = Default::default();
+            crate::youtube_auth::revoke(std::mem::take(&mut self.settings.youtube));
             crate::weblogin::forget("youtube");
             crate::forget_settings_copies();
             self.save_now = true;
