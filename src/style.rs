@@ -870,9 +870,6 @@ pub fn chat_lines(
                 .clone()
             });
             let mut heights = heights.lock().unwrap_or_else(|e| e.into_inner());
-            if heights.len() > 4 * lines.len() + 1000 {
-                heights.clear();
-            }
             for line in lines.iter() {
                 // Moltorino /hide: hidden here, not blocked
                 if let ChatLine::Msg {
@@ -930,6 +927,7 @@ pub fn chat_lines(
                 let mut key = line_key(line);
                 if !seen.insert(key) {
                     key = key.wrapping_add(n as u64);
+                    seen.insert(key);
                 }
                 // a line out of sight only takes up its height from when it was last drawn:
                 // laying out thousands of lines every frame made long chats slow. Lines in
@@ -1275,8 +1273,22 @@ pub fn chat_lines(
                     }
                 });
             }
+            prune_heights(&mut heights, &seen, salt, 4 * lines.len() + 1000);
         });
     insert
+}
+
+/// Forget the heights of lines that are gone. Only those of this frame's lines stay:
+/// emptying the whole map made every line be laid out again in one slow frame.
+fn prune_heights(
+    heights: &mut std::collections::HashMap<u64, f32>,
+    shown: &std::collections::HashSet<u64>,
+    salt: u64,
+    max: usize,
+) {
+    if heights.len() > max {
+        heights.retain(|key, _| shown.contains(&(key ^ salt)));
+    }
 }
 
 /// Chatterino's emote menu: the emote's name and source, then Add to message, Copy emote
@@ -1969,8 +1981,21 @@ pub fn emote_button(ui: &mut egui::Ui, e: &emotes::Emote) -> egui::Response {
 
 #[cfg(test)]
 mod tests {
-    use super::retry_wait;
+    use super::{prune_heights, retry_wait};
+    use std::collections::{HashMap, HashSet};
     use std::time::Duration;
+
+    #[test]
+    fn pruning_keeps_the_heights_of_lines_still_shown() {
+        let salt = 0xab;
+        // lines 1 to 3 are cached, only line 2 is still shown
+        let mut heights: HashMap<u64, f32> = (1u64..=3).map(|k| (k ^ salt, 10.0)).collect();
+        let shown = HashSet::from([2u64]);
+        prune_heights(&mut heights, &shown, salt, 3);
+        assert_eq!(heights.len(), 3, "a map within its limit is left alone");
+        prune_heights(&mut heights, &shown, salt, 2);
+        assert_eq!(heights.keys().collect::<Vec<_>>(), [&(2 ^ salt)]);
+    }
 
     #[test]
     fn failed_pictures_are_retried_three_times_then_given_up() {

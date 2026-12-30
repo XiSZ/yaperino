@@ -2788,8 +2788,9 @@ impl eframe::App for LiveApp {
         }
     }
 
-    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
-        let ctx = ui.ctx().clone();
+    /// Everything that has to go on while nothing is drawn: eframe calls only this for a
+    /// minimized or covered window, and before `ui` otherwise.
+    fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         // Hide to tray (Windows): closing hides the window instead of quitting, as long as the
         // tray icon is there to bring it back (its menu's Quit really quits)
         if self.settings.hide_to_tray
@@ -2810,9 +2811,32 @@ impl eframe::App for LiveApp {
                 }
             }
         }
-        // Settings: compiled highlights / ignores / filters, always on top
+        // Settings: compiled highlights / ignores / filters
         self.refresh_matchers();
         self.poll_plugins();
+        MESSAGE_LIMIT.store(
+            self.settings.message_limit,
+            std::sync::atomic::Ordering::Relaxed,
+        );
+        COLLAPSE_REPEATS.store(
+            self.settings.collapse_repeats,
+            std::sync::atomic::Ordering::Relaxed,
+        );
+        self.poll();
+        if !self.demo && !self.checking {
+            if let Some(t) = self.last_check {
+                if t.elapsed() >= Duration::from_secs(self.settings.refresh_secs.max(30)) {
+                    self.refresh();
+                }
+            }
+        }
+        // uptimes tick; check again for new streams on a timer
+        ctx.request_repaint_after(Duration::from_secs(1));
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        // always on top and the like
         self.apply_window_options(&ctx);
         // Chatterino's own title bar: no Windows frame, resize from the edges
         let own_bar = self.settings.appearance.own_title_bar;
@@ -2834,22 +2858,6 @@ impl eframe::App for LiveApp {
         if self.applied_look.as_ref() != Some(&self.settings.appearance) {
             crate::style::apply(&ctx, &self.settings.appearance);
             self.applied_look = Some(self.settings.appearance.clone());
-        }
-        MESSAGE_LIMIT.store(
-            self.settings.message_limit,
-            std::sync::atomic::Ordering::Relaxed,
-        );
-        COLLAPSE_REPEATS.store(
-            self.settings.collapse_repeats,
-            std::sync::atomic::Ordering::Relaxed,
-        );
-        self.poll();
-        if !self.demo && !self.checking {
-            if let Some(t) = self.last_check {
-                if t.elapsed() >= Duration::from_secs(self.settings.refresh_secs.max(30)) {
-                    self.refresh();
-                }
-            }
         }
         // the main window is the chat (Chatterino-style); its title names the open tab
         let tab = self
@@ -2875,8 +2883,6 @@ impl eframe::App for LiveApp {
         self.links_window(&ctx);
         self.info_window(&ctx);
         self.screenshot_step(&ctx);
-        // uptimes tick; check again for new streams on a timer
-        ctx.request_repaint_after(Duration::from_secs(1));
     }
 
     fn persist_egui_memory(&self) -> bool {

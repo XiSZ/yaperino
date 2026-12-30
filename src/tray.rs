@@ -2,8 +2,8 @@
 //! window hides it, and a Yaperino icon by the clock brings it back (click it, or its menu's
 //! "Show Yaperino"); the menu's "Quit" quits. Windows only so far.
 //!
-//! The window is shown and hidden through Windows itself: while it's hidden, eframe stops
-//! running the app, so the tray's events can't wait for the app to act on them.
+//! The window is shown and hidden through Windows itself, so the tray's events don't have to
+//! wait for the app to act on them.
 
 use std::sync::atomic::AtomicBool;
 #[cfg(windows)]
