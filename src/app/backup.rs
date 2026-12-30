@@ -75,6 +75,58 @@ pub fn from_backup(current: &Settings, text: &str) -> Result<Settings, String> {
     Ok(s)
 }
 
+/// Copies what Settings > Cancel never puts back: sign-ins, what was found out about
+/// channels, and the open tabs.
+fn carry(from: &Settings, to: &mut Settings) {
+    to.account = from.account;
+    to.device = from.device.clone();
+    to.twitch_accounts = from.twitch_accounts.clone();
+    to.current_twitch = from.current_twitch.clone();
+    to.kick = from.kick.clone();
+    to.youtube = from.youtube.clone();
+    to.matched = from.matched.clone();
+    to.follows = from.follows.clone();
+    to.links = from.links.clone();
+    to.open_tabs = from.open_tabs.clone();
+    to.open_pages = from.open_pages.clone();
+    to.tabs = from.tabs.clone();
+    to.popups = from.popups.clone();
+    to.active_tab = from.active_tab.clone();
+}
+
+/// The settings by their saved names, to see which ones changed; without those of `carry`.
+/// Only for comparing in memory: the DeepL key is in it as it is, because encrypting it
+/// gives another text each time.
+pub fn comparable(s: &Settings) -> serde_json::Map<String, serde_json::Value> {
+    let mut s = s.clone();
+    carry(&Settings::default(), &mut s);
+    let key = std::mem::take(&mut s.deepl_key);
+    let Ok(serde_json::Value::Object(mut names)) = serde_json::to_value(&s) else {
+        return Default::default();
+    };
+    names.insert("deepl_key".into(), key.into());
+    names
+}
+
+/// The settings after Cancel: the ones changed in the Settings window (`touched`) are as
+/// they were when it opened, the others as they are now (changed in the chat window, say).
+pub fn cancelled(
+    opened: &Settings,
+    now: &Settings,
+    touched: &std::collections::BTreeSet<String>,
+) -> Settings {
+    let mut names = comparable(now);
+    for (name, value) in comparable(opened) {
+        if touched.contains(&name) {
+            names.insert(name, value);
+        }
+    }
+    let mut s =
+        serde_json::from_value(serde_json::Value::Object(names)).unwrap_or_else(|_| opened.clone());
+    carry(now, &mut s);
+    s
+}
+
 /// Writes a backup file ("auto" ones are the daily automatic backups); returns its path.
 pub fn write_backup(s: &Settings, auto: bool) -> Result<PathBuf, String> {
     let dir = backup_dir();
@@ -200,6 +252,41 @@ mod tests {
         assert_eq!(restored.twitch_client_id, "other-id");
         assert_eq!(restored.deepl_key, "other-deepl");
         assert!(from_backup(&other, "not json").is_err());
+    }
+
+    #[test]
+    fn cancel_puts_back_only_what_the_settings_window_changed() {
+        let opened = Settings {
+            deepl_key: "old-key".into(),
+            ..Default::default()
+        };
+        let mut now = opened.clone();
+        // in the Settings window
+        now.bold_names = !opened.bold_names;
+        now.deepl_key = "new-key".into();
+        let before = comparable(&opened);
+        let touched: std::collections::BTreeSet<String> = comparable(&now)
+            .into_iter()
+            .filter(|(k, v)| before.get(k) != Some(v))
+            .map(|(k, _)| k)
+            .collect();
+        assert_eq!(
+            touched.iter().map(String::as_str).collect::<Vec<_>>(),
+            ["bold_names", "deepl_key"]
+        );
+        // meanwhile: a favourite in the live list, a tab and a sign-in
+        now.fav_channels.insert("somechannel".into());
+        now.open_tabs
+            .push(("somechannel".into(), "SomeChannel".into()));
+        now.kick.username = "someone".into();
+        let s = cancelled(&opened, &now, &touched);
+        assert_eq!(s.bold_names, opened.bold_names);
+        assert_eq!(s.deepl_key, "old-key");
+        assert!(s.fav_channels.contains("somechannel"));
+        assert_eq!(s.open_tabs, now.open_tabs);
+        assert_eq!(s.kick.username, "someone");
+        // Cancel without changes changes nothing
+        assert!(comparable(&cancelled(&now, &now, &touched)) == comparable(&now));
     }
 
     #[test]

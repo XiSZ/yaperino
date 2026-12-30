@@ -343,6 +343,8 @@ pub struct SettingsUi {
     pub new_b: String,
     /// The settings when the window opened (Cancel goes back to them).
     pub backup: Option<Box<Settings>>,
+    /// The settings changed in this window since then (their saved names).
+    pub touched: std::collections::BTreeSet<String>,
     /// About: the logo picture, whether Yaperino is installed, the last install result.
     pub logo: Option<egui::TextureHandle>,
     pub installed: Option<bool>,
@@ -408,7 +410,7 @@ impl LiveApp {
                 .frame(egui::Frame::window(&ctx.global_style()).inner_margin(0))
                 .show(ctx, |ui| {
                     ui.set_min_size(Vec2::new(915.0, 600.0));
-                    done = self.settings_body(ui);
+                    done = self.settings_frame(ui);
                 });
         } else {
             // opens centred on the main window, on whatever monitor that is
@@ -448,7 +450,7 @@ impl LiveApp {
                     egui::CentralPanel::no_frame()
                         .frame(egui::Frame::new().fill(crate::style::theme::c().window_bg))
                         .show(ui, |ui| {
-                            if let Some(d) = self.settings_body(ui) {
+                            if let Some(d) = self.settings_frame(ui) {
                                 done = Some(d);
                             }
                         });
@@ -460,25 +462,18 @@ impl LiveApp {
         }
     }
 
-    /// Ok keeps the changes; Cancel puts the settings back as they were when the window
-    /// opened, except sign-ins made meanwhile (accounts, Kick, YouTube) and what was found.
+    /// Ok keeps the changes; Cancel puts what was changed in this window back as it was when
+    /// it opened. What changed elsewhere meanwhile stays (see `backup::cancelled`).
     fn close_settings(&mut self, ok: bool) {
         self.settings_ui.open = false;
         self.settings_ui.recording = None;
         let backup = self.settings_ui.backup.take();
+        let touched = std::mem::take(&mut self.settings_ui.touched);
         if ok {
             return;
         }
         if let Some(b) = backup {
-            let now = std::mem::replace(&mut self.settings, *b);
-            self.settings.account = now.account;
-            self.settings.twitch_accounts = now.twitch_accounts;
-            self.settings.current_twitch = now.current_twitch;
-            self.settings.kick = now.kick;
-            self.settings.youtube = now.youtube;
-            self.settings.matched = now.matched;
-            self.settings.follows = now.follows;
-            self.settings.links = now.links;
+            self.settings = super::backup::cancelled(&b, &self.settings, &touched);
             self.emotes.off = self.settings.emotes_off;
             self.resort();
         }
@@ -501,6 +496,23 @@ impl LiveApp {
         self.emotes.off = self.settings.emotes_off;
         self.resort();
         self.save_now = true;
+    }
+
+    /// Draws the window's contents and notes which settings that changed, for Cancel.
+    fn settings_frame(&mut self, ui: &mut egui::Ui) -> Option<bool> {
+        let before = super::backup::comparable(&self.settings);
+        let done = self.settings_body(ui);
+        if self.settings_ui.backup.is_none() {
+            // a backup was just restored: Cancel starts over from it
+            self.settings_ui.touched.clear();
+            return done;
+        }
+        for (name, value) in super::backup::comparable(&self.settings) {
+            if before.get(&name) != Some(&value) {
+                self.settings_ui.touched.insert(name);
+            }
+        }
+        done
     }
 
     /// The window's contents; Some(true) = Ok, Some(false) = Cancel.
