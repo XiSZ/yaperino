@@ -282,7 +282,25 @@ fn picture(r: &mut ureq::http::Response<ureq::Body>) -> Option<Arc<[u8]>> {
         .limit(MAX_PICTURE_BYTES)
         .read_to_vec()
         .ok()?;
-    picture_ok(&bytes).then(|| bytes.into())
+    if !picture_ok(&bytes) {
+        return None;
+    }
+    still(bytes).map(Into::into)
+}
+
+/// A GIF or WebP as a PNG of its first frame: egui would unpack every frame of an animation,
+/// and a small file can hold gigabytes of them. Other formats stay as they are.
+fn still(bytes: Vec<u8>) -> Option<Vec<u8>> {
+    use image::ImageFormat::{Gif, Png, WebP};
+    if !matches!(image::guess_format(&bytes), Ok(Gif | WebP)) {
+        return Some(bytes);
+    }
+    let mut png = Vec::new();
+    image::load_from_memory(&bytes)
+        .ok()?
+        .write_to(&mut std::io::Cursor::new(&mut png), Png)
+        .ok()?;
+    Some(png)
 }
 
 fn picture_ok(bytes: &[u8]) -> bool {
@@ -552,6 +570,20 @@ mod tests {
         assert!(picture_ok(&png(16, 16)));
         assert!(!picture_ok(&png(2049, 1)));
         assert!(!picture_ok(b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>"));
+    }
+
+    #[test]
+    fn animations_become_a_still_picture() {
+        let mut gif = Vec::new();
+        let frame = || image::Frame::new(image::RgbaImage::new(8, 4));
+        image::codecs::gif::GifEncoder::new(&mut gif)
+            .encode_frames([frame(), frame()])
+            .unwrap();
+        let png = still(gif).expect("a picture");
+        assert_eq!(image::guess_format(&png).unwrap(), image::ImageFormat::Png);
+        assert!(picture_ok(&png));
+        // other formats aren't touched
+        assert_eq!(still(png.clone()), Some(png));
     }
 
     #[test]
