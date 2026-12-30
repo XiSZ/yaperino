@@ -25,6 +25,7 @@ mod model;
 mod moderation;
 mod modlog;
 mod namehistory;
+mod one_copy;
 mod otherchat;
 mod paths;
 mod platforms;
@@ -243,24 +244,54 @@ fn main() -> eframe::Result<()> {
         persistence_path: data.as_ref().map(|d| d.join("app.ron")),
         ..Default::default()
     };
-    if shot.is_none() && data.is_none() {
+    if shot.is_some() {
+        return eframe::run_native(
+            APP_ID,
+            options,
+            Box::new(move |cc| Ok(Box::new(app::LiveApp::new(cc, shot)))),
+        );
+    }
+    let dir = data.clone().or_else(|| eframe::storage_dir(APP_ID));
+    let mut lock = None;
+    if let Some(dir) = &dir {
+        match one_copy::claim(dir, std::time::Duration::from_secs(15)) {
+            one_copy::Claim::Ours(l) => lock = l,
+            one_copy::Claim::Shown => return Ok(()),
+            one_copy::Claim::Stuck => {
+                one_copy::message(
+                    "Yaperino is already running but doesn't answer. Close it (in the Task \
+                     Manager if need be), then start it again.",
+                );
+                return Ok(());
+            }
+        }
+    }
+    // before the settings are read: a version that was just replaced may still be saving them
+    update::clean_up();
+    if data.is_none() {
         move_old_settings();
     }
-    if shot.is_none() {
-        let file = match &data {
-            Some(d) => Some(d.join("app.ron")),
-            None => eframe::storage_dir(APP_ID).map(|d| d.join("app.ron")),
-        };
-        if let Some(file) = file {
-            keep_good_settings(&file);
-        }
-        crate::update::clean_up();
+    if let Some(dir) = &dir {
+        keep_good_settings(&dir.join("app.ron"));
     }
-    eframe::run_native(
+    let result = eframe::run_native(
         APP_ID,
         options,
-        Box::new(move |cc| Ok(Box::new(app::LiveApp::new(cc, shot)))),
-    )
+        Box::new(move |cc| {
+            if let Some(dir) = &dir {
+                #[cfg(windows)]
+                let hwnd = tray::hwnd_of(cc);
+                #[cfg(not(windows))]
+                let hwnd = None;
+                one_copy::answer(dir, cc.egui_ctx.clone(), hwnd);
+            }
+            Ok(Box::new(app::LiveApp::new(cc, None)))
+        }),
+    );
+    // the settings are saved now: let the updated program have them
+    drop(lock);
+    update::restart();
+    result
 }
 
 #[cfg(test)]

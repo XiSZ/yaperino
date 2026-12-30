@@ -80,7 +80,7 @@ impl Updater {
         });
     }
 
-    /// Downloads and swaps in the release, then starts it and closes this one.
+    /// Downloads and swaps in the release, then closes this one; `restart` starts the new one.
     fn install(&self, ctx: &egui::Context, r: Release) {
         if let Ok(mut s) = self.state.lock() {
             *s = State::Installing(r.clone());
@@ -89,19 +89,12 @@ impl Updater {
         std::thread::spawn(move || {
             match swap(&r) {
                 Ok(exe) => {
-                    let started = std::process::Command::new(&exe).spawn();
-                    if let Err(e) = started {
-                        if let Ok(mut s) = state.lock() {
-                            *s = State::InstallFailed(
-                                r,
-                                format!("updated, but couldn't start it ({e}): restart Yaperino"),
-                            );
-                        }
-                    } else {
-                        // a real quit, also when closing only hides to the tray
-                        crate::tray::QUIT.store(true, std::sync::atomic::Ordering::Relaxed);
-                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    if let Ok(mut next) = RESTART.lock() {
+                        *next = Some(exe);
                     }
+                    // a real quit, also when closing only hides to the tray
+                    crate::tray::QUIT.store(true, std::sync::atomic::Ordering::Relaxed);
+                    ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Close);
                 }
                 Err(e) => {
                     if let Ok(mut s) = state.lock() {
@@ -355,15 +348,80 @@ fn swap_files(
     Ok(exe.to_path_buf())
 }
 
-/// Deletes the program an update replaced (it was still running then).
+/// The program to start once this one has closed (an update was installed).
+static RESTART: Mutex<Option<std::path::PathBuf>> = Mutex::new(None);
+
+/// After the window has closed and the settings are saved: starts the updated program. Not
+/// earlier, or both would run at once, renew the same sign-ins and overwrite each other's
+/// settings.
+pub fn restart() {
+    let Some(exe) = RESTART.lock().ok().and_then(|mut r| r.take()) else {
+        return;
+    };
+    // an antivirus may still be reading the new file
+    if let Err(e) = retry(Duration::from_secs(5), || {
+        std::process::Command::new(&exe).spawn()
+    }) {
+        crate::one_copy::message(&format!(
+            "Yaperino was updated but couldn't start again ({e}). Please start it yourself."
+        ));
+    }
+}
+
+/// Tries `f` for up to `time`.
+fn retry<T, E>(time: Duration, mut f: impl FnMut() -> Result<T, E>) -> Result<T, E> {
+    let start = Instant::now();
+    loop {
+        match f() {
+            Err(_) if start.elapsed() < time => std::thread::sleep(Duration::from_millis(200)),
+            r => return r,
+        }
+    }
+}
+
+/// Deletes the program an update replaced. Versions up to 0.4.13 start the new one before
+/// they close, so this first waits until the old one has saved its settings and is gone.
 pub fn clean_up() {
     if let Ok(exe) = std::env::current_exe() {
-        let _ = std::fs::remove_file(exe.with_extension("exe.old"));
+        remove_old(&exe.with_extension("exe.old"), Duration::from_secs(10));
     }
+}
+
+fn remove_old(old: &std::path::Path, patience: Duration) {
+    // Windows refuses to open a running program for writing
+    const SHARING_VIOLATION: i32 = 32;
+    let _ = retry(patience, || {
+        match std::fs::File::options().write(true).open(old) {
+            Err(e) if e.raw_os_error() == Some(SHARING_VIOLATION) => Err(e),
+            _ => Ok(()),
+        }
+    });
+    let _ = std::fs::remove_file(old);
 }
 
 #[cfg(test)]
 mod tests {
+    #[cfg(windows)]
+    #[test]
+    fn an_update_waits_for_the_old_program_to_close() {
+        let dir = temp_dir("old-running");
+        let old = dir.join("Yaperino.exe.old");
+        std::fs::copy(crate::paths::system32("ping.exe"), &old).unwrap();
+        let mut running = std::process::Command::new(&old)
+            .args(["-n", "3", "127.0.0.1"])
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        super::remove_old(&old, std::time::Duration::from_secs(30));
+        assert!(running.try_wait().unwrap().is_some(), "didn't wait");
+        assert!(!old.exists());
+        // nothing to wait for: no delay
+        let start = std::time::Instant::now();
+        super::remove_old(&old, std::time::Duration::from_secs(30));
+        assert!(start.elapsed().as_secs() < 5);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn newer_compares_numbers_not_text() {
         assert!(super::newer("v0.4.10", "0.4.9"));

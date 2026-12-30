@@ -118,6 +118,7 @@ Network tests: `LIVE_STREAMS_TEST_LOGIN` (Chatterino login-info format), then
 | `namehistory.rs` | the usercard's previous names: logs.ivr.fi, fallback logs.zonian.dev, by Twitch user id; cached for the session |
 | `spell.rs` | spellcheck of the message box: `LANGUAGES`, `dictionaries` (English built in from `assets/dictionaries`, others downloaded once from wooorm/dictionaries into Dictionaries/, all loaded in the background), `Dicts`, `misspelled` (what chat leaves alone), `suggestions` |
 | `linkpreview.rs` | links in chat: `link_of` (which words are links), the hover preview (`ui`, fetched from the site in the background, cached), `from_html` (Open Graph / title) |
+| `one_copy.rs` | one Yaperino per data folder: the lock, and a second start showing the open window |
 | `paths.rs` | Yaperino's folders on each system (`app_dir`, `local_dir`) |
 | `streamlink.rs`, `browser.rs`, `install.rs`, `logo.rs`, `demo.rs` | Streamlink, open URLs (`open` / `xdg-open` off Windows), per-user install/uninstall (Windows), drawn logo, sample data |
 

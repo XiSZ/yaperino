@@ -22,16 +22,20 @@ pub struct Tray {
 pub fn window_id(frame: &eframe::Frame) -> Option<isize> {
     #[cfg(windows)]
     {
-        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-        match frame.window_handle().ok()?.as_raw() {
-            RawWindowHandle::Win32(h) => Some(h.hwnd.get()),
-            _ => None,
-        }
+        hwnd_of(frame)
     }
     #[cfg(not(windows))]
     {
         let _ = frame;
         None
+    }
+}
+
+#[cfg(windows)]
+pub fn hwnd_of(window: &impl raw_window_handle::HasWindowHandle) -> Option<isize> {
+    match window.window_handle().ok()?.as_raw() {
+        raw_window_handle::RawWindowHandle::Win32(h) => Some(h.hwnd.get()),
+        _ => None,
     }
 }
 
