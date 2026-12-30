@@ -255,7 +255,7 @@ impl LiveApp {
             if let Some(i) = self.chat_index(key) {
                 self.close_chat(i);
             }
-            self.closed_splits.push((key.to_string(), name));
+            push_recent(&mut self.closed_splits, (key.to_string(), name));
         }
         self.active_page = self.active_page.min(self.pages.len().saturating_sub(1));
         self.show_nearest_page();
@@ -372,7 +372,7 @@ impl LiveApp {
         };
         let name = self.chats[i].display.clone();
         self.close_chat(i);
-        self.closed_splits.push((key.to_string(), name.clone()));
+        push_recent(&mut self.closed_splits, (key.to_string(), name.clone()));
         self.show_nearest_page();
         self.focus_first_split();
         self.say(format!("Left {name} (Ctrl+G joins again)"));
@@ -2183,7 +2183,7 @@ impl LiveApp {
             if r.lost_focus() && row.input(|i| i.key_pressed(egui::Key::Enter)) {
                 let text = std::mem::take(&mut tab.input);
                 if !text.trim().is_empty() {
-                    tab.history.push(text.clone());
+                    push_recent(&mut tab.history, text.clone());
                     tab.history_pos = tab.history.len();
                     act.send = Some((key.to_string(), text, chosen));
                 }
@@ -3938,6 +3938,15 @@ mod action_tests {
             focus: Some(key),
             ..Default::default()
         }));
+    }
+
+    #[test]
+    fn session_lists_keep_only_the_newest() {
+        let mut list = Vec::new();
+        for i in 0..205 {
+            push_recent(&mut list, i);
+        }
+        assert_eq!((list.len(), list[0], list[199]), (200, 5, 204));
     }
 
     #[test]

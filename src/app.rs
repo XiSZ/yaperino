@@ -468,6 +468,15 @@ enum SideMsg {
     UnbanDone(String, String, String, Result<(), String>),
 }
 
+/// Adds to a list kept for the whole session (sent messages, closed splits), forgetting the
+/// oldest entry past 200.
+fn push_recent<T>(list: &mut Vec<T>, item: T) {
+    if list.len() >= 200 {
+        list.remove(0);
+    }
+    list.push(item);
+}
+
 /// `Vec::retain_mut` that also moves the index of the item shown (`shown`) down for every
 /// item removed before it; returns the new index (the nearest one if the shown item went).
 fn retain_shown<T>(
