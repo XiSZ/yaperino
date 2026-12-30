@@ -863,6 +863,7 @@ impl LiveApp {
         self.settings.twitch_accounts.push(saved);
         self.settings.current_twitch = name.clone();
         self.settings.account = AccountMode::Device;
+        self.save_now = true;
         self.acc_dialog.message = format!("Added {name}");
         self.load_account();
     }
@@ -2214,21 +2215,17 @@ impl LiveApp {
                     // renew the token when it has ended, then send; Kick shows the sent
                     // message in its chat feed, so nothing is drawn here on success
                     let r = crate::kick_auth::fresh(&saved).and_then(|s| {
-                        platforms::kick_send(&s.token, uid, &text)?;
-                        Ok(s)
+                        // keep renewed tokens even if sending fails: the old ones are spent
+                        if s != saved {
+                            let _ = tx.send(SideMsg::KickSignedIn(Ok(s.clone())));
+                        }
+                        platforms::kick_send(&s.token, uid, &text)
                     });
-                    match r {
-                        Ok(s) => {
-                            if s != saved {
-                                let _ = tx.send(SideMsg::KickSignedIn(Ok(s)));
-                            }
-                        }
-                        Err(e) => {
-                            let _ = tx.send(SideMsg::Line(
-                                group,
-                                ChatLine::System(format!("Kick: message not sent: {e}")),
-                            ));
-                        }
+                    if let Err(e) = r {
+                        let _ = tx.send(SideMsg::Line(
+                            group,
+                            ChatLine::System(format!("Kick: message not sent: {e}")),
+                        ));
                     }
                     ctx.request_repaint();
                 });
