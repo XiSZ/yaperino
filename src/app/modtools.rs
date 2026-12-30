@@ -36,6 +36,14 @@ fn local_time(ts: &str) -> String {
         .unwrap_or_default()
 }
 
+/// The pin to show after a check: when Twitch didn't answer, the one shown stays until it ends.
+pub(super) fn pin_after(answer: Result<Option<Pin>, String>, shown: Option<Pin>) -> Option<Pin> {
+    let ended = |p: &Pin| {
+        chrono::DateTime::parse_from_rfc3339(&p.ends_at).is_ok_and(|t| t <= chrono::Utc::now())
+    };
+    answer.unwrap_or_else(|_| shown.filter(|p| !ended(p)))
+}
+
 impl LiveApp {
     /// The Twitch channel (login) a tab's chat is in.
     pub(super) fn twitch_of(&self, group: &str) -> String {
@@ -126,7 +134,7 @@ impl LiveApp {
                 }
                 let (tx, ctx, a) = (self.side_tx.clone(), self.ctx.clone(), a.clone());
                 std::thread::spawn(move || {
-                    let pin = crate::moderation::get_pin(&a, &id).ok().flatten();
+                    let pin = crate::moderation::get_pin(&a, &id);
                     let _ = tx.send(SideMsg::Pin(ch, pin));
                     ctx.request_repaint();
                 });

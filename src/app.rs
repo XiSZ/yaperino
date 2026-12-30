@@ -440,7 +440,7 @@ enum SideMsg {
     /// Mod tools: an EventSub event; a channel's pinned message; its pending unban requests;
     /// an unban request approved / denied: (channel, request id, new status, result).
     EventSub(crate::eventsub::EsEvent),
-    Pin(String, Option<crate::moderation::Pin>),
+    Pin(String, Result<Option<crate::moderation::Pin>, String>),
     UnbanList(String, Result<Vec<crate::moderation::UnbanRequest>, String>),
     UnbanDone(String, String, String, Result<(), String>),
 }
@@ -2134,6 +2134,8 @@ impl LiveApp {
                 SideMsg::EventSub(e) => self.on_eventsub(e),
                 SideMsg::Pin(ch, pin) => {
                     self.pins_asked.remove(&ch);
+                    let shown = self.pins.remove(&ch).and_then(|(p, _)| p);
+                    let pin = modtools::pin_after(pin, shown);
                     self.pins.insert(ch, (pin, Instant::now()));
                 }
                 SideMsg::UnbanList(ch, r) => self.unban_list_loaded(&ch, r),
@@ -3146,6 +3148,22 @@ mod tests {
         // the global emotes arriving later don't take them away
         tab.refill(None, &store);
         assert!(has_emote(&tab));
+    }
+
+    #[test]
+    fn a_failed_pin_check_keeps_the_pin_until_it_ends() {
+        let pin = |ends_at: &str| crate::moderation::Pin {
+            message_id: "1".into(),
+            sender: String::new(),
+            text: String::new(),
+            pinned_by: String::new(),
+            ends_at: ends_at.into(),
+        };
+        let after = |ends_at: &str| modtools::pin_after(Err("503".into()), Some(pin(ends_at)));
+        assert!(after("").is_some());
+        assert!(after("2999-01-01T00:00:00Z").is_some());
+        assert!(after("2020-01-01T00:00:00Z").is_none());
+        assert!(modtools::pin_after(Ok(None), Some(pin(""))).is_none());
     }
 
     #[test]

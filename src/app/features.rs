@@ -655,7 +655,11 @@ impl LiveApp {
                     crate::moderation::ModKind::Pin { .. } | crate::moderation::ModKind::Unpin(_)
                 )
             {
-                let pin = crate::moderation::get_pin(&auth, &room).ok().flatten();
+                let mut pin = crate::moderation::get_pin(&auth, &room);
+                // just unpinned: gone even if this answer didn't come
+                if pin.is_err() && matches!(m.kind, crate::moderation::ModKind::Unpin(_)) {
+                    pin = Ok(None);
+                }
                 let _ = tx.send(SideMsg::Pin(channel, pin));
             }
             ctx.request_repaint();
