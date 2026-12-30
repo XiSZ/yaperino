@@ -2377,6 +2377,13 @@ impl LiveApp {
         if text.trim().is_empty() {
             return;
         }
+        // typed ones are run or refused before they get here: this stops a plugin's
+        if crate::moderation::parse_command(&text).is_some() {
+            let line =
+                "Nothing was sent: that's a mod command, and those only run when you type them";
+            self.push_to(&group, ChatLine::System(line.into()));
+            return;
+        }
         match platform {
             Platform::Twitch => {
                 // a reply when message menu > Reply picked a message (used once)

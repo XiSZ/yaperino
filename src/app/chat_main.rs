@@ -3795,6 +3795,11 @@ mod action_tests {
                 assert!(line.starts_with(refused), "{text}: {line}");
             }
         }
+        // a plugin's send goes past the message box, and is stopped too
+        app.send_message(twitch.clone(), "/ban someone".into(), Platform::Twitch);
+        let i = app.chat_index(&twitch).unwrap();
+        let last = app.chats[i].lines.back();
+        assert!(matches!(last, Some(ChatLine::System(t)) if t.starts_with("Nothing was sent")));
         // expanded once only, for the channel it goes to
         let line = send(&mut app, &twitch, "/twice someone", Platform::Twitch);
         assert_eq!(line, "sent: /b someone");
