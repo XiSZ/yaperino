@@ -306,6 +306,27 @@ fn has_words(text: &str) -> bool {
         .any(|w| w.chars().any(char::is_alphabetic))
 }
 
+/// Puts a message in the queue: a picked one goes first, also when it was already waiting as
+/// an auto-translation (which a busy chat could have skipped).
+fn enqueue(q: &mut VecDeque<Request>, req: Request) {
+    let same = |r: &Request| r.group == req.group && r.key == req.key;
+    if req.manual {
+        q.retain(|r| !same(r));
+        q.push_front(req);
+        return;
+    }
+    if q.iter().any(same) {
+        return;
+    }
+    q.push_back(req);
+    // a busy chat: skip the oldest waiting messages
+    while q.iter().filter(|r| !r.manual).count() > BACKLOG {
+        if let Some(i) = q.iter().position(|r| !r.manual) {
+            q.remove(i);
+        }
+    }
+}
+
 impl LiveApp {
     /// Message menu > Translate (manual) or auto-translation: queue the message, or show the
     /// translation at once when this session already has it.
@@ -346,21 +367,7 @@ impl LiveApp {
         {
             return;
         }
-        let q = &mut self.translator.queue;
-        if q.iter().any(|r| r.group == req.group && r.key == req.key) {
-            return;
-        }
-        if manual {
-            q.push_front(req);
-        } else {
-            q.push_back(req);
-            // a busy chat: skip the oldest waiting messages
-            while q.iter().filter(|r| !r.manual).count() > BACKLOG {
-                if let Some(i) = q.iter().position(|r| !r.manual) {
-                    q.remove(i);
-                }
-            }
-        }
+        enqueue(&mut self.translator.queue, req);
     }
 
     /// A new message arrived for channel `ch`: auto-translate it in the tabs that have
@@ -618,6 +625,30 @@ mod tests {
         assert!(!same_language(&t.source, "en"));
         assert!(same_language(&t.source, "de"));
         assert!(parse_deepl(r#"{"message":"Wrong endpoint"}"#).is_err());
+    }
+
+    #[test]
+    fn a_picked_message_goes_first_even_if_it_was_waiting() {
+        let req = |key: &str, manual| Request {
+            group: "chan".into(),
+            key: key.into(),
+            text: "hallo".into(),
+            manual,
+            target: "en".into(),
+        };
+        let mut q = VecDeque::new();
+        enqueue(&mut q, req("a", false));
+        enqueue(&mut q, req("b", false));
+        enqueue(&mut q, req("b", true));
+        enqueue(&mut q, req("b", false));
+        let order: Vec<_> = q.iter().map(|r| (r.key.as_str(), r.manual)).collect();
+        assert_eq!(order, [("b", true), ("a", false)]);
+        // a busy chat drops the oldest auto-translations, never the picked message
+        for i in 0..BACKLOG {
+            enqueue(&mut q, req(&i.to_string(), false));
+        }
+        assert_eq!(q.len(), BACKLOG + 1);
+        assert_eq!((q[0].key.as_str(), q[1].key.as_str()), ("b", "0"));
     }
 
     #[test]
