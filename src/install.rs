@@ -175,25 +175,26 @@ pub fn uninstall() -> Result<(), String> {
     ]))
     .status();
     if let Some(dir) = install_dir().filter(|d| d.is_dir()) {
-        if running_installed() {
-            // the running copy can't delete itself: a hidden helper waits, then removes the folder
+        // the running copy can't delete itself, nor one that's still open: a hidden helper
+        // waits, then removes the folder
+        if running_installed() || std::fs::remove_dir_all(&dir).is_err() {
             #[cfg(windows)]
             let _ = remove_later(&dir).spawn();
-        } else {
-            let _ = std::fs::remove_dir_all(&dir);
         }
     }
     Ok(())
 }
 
-/// A hidden helper that waits about two seconds, then removes `dir`.
+/// A hidden helper that waits about two seconds, then removes `dir`; while a program in it
+/// is still open it tries again, for about a minute.
 #[cfg(windows)]
 fn remove_later(dir: &std::path::Path) -> Command {
     use std::os::windows::process::CommandExt;
     let mut cmd = Command::new(crate::paths::system32("cmd.exe"));
     // raw: cmd doesn't understand the \" that `args` would put around the path
     cmd.arg("/C").raw_arg(format!(
-        "ping -n 3 127.0.0.1 >nul & rmdir /s /q \"{}\"",
+        "ping -n 3 127.0.0.1 >nul & for /L %i in (1,1,60) do @(rmdir /s /q \"{0}\" 2>nul & \
+         if not exist \"{0}\" (exit 0) else ping -n 2 127.0.0.1 >nul)",
         dir.display()
     ));
     // so `ping` is found here first, and the helper doesn't sit in the folder it removes
@@ -211,8 +212,17 @@ mod tests {
     fn the_uninstall_helper_removes_a_folder() {
         let dir = std::env::temp_dir().join(format!("yaperino un test {}", std::process::id()));
         std::fs::create_dir_all(dir.join("sub")).unwrap();
+        // the app is still open for longer than the first try
+        let exe = dir.join("Yaperino.exe");
+        std::fs::copy(crate::paths::system32("ping.exe"), &exe).unwrap();
+        let mut open = Command::new(&exe)
+            .args(["-n", "6", "127.0.0.1"])
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
         assert!(remove_later(&dir).status().unwrap().success());
         assert!(!dir.exists());
+        assert!(open.try_wait().unwrap().is_some());
     }
 
     #[test]
