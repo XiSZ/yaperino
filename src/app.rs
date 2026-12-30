@@ -782,6 +782,7 @@ impl LiveApp {
     /// messages.
     fn reopen_tabs(&mut self) {
         self.pages.clear();
+        self.active_page = 0;
         self.popups.clear();
         self.popup_rects.clear();
         self.popup_start.clear();
