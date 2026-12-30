@@ -65,6 +65,7 @@ pub fn claim(dir: &Path, patience: Duration) -> Claim {
             }
         }
         if start.elapsed() > patience {
+            let _ = std::fs::remove_file(&show);
             return Claim::Stuck;
         }
         std::thread::sleep(Duration::from_millis(100));
