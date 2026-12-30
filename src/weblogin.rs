@@ -242,6 +242,9 @@ impl winit::application::ApplicationHandler for Login {
         let ua = self.user_agent.clone();
         let view = wry::WebViewBuilder::new_with_web_context(&mut self.context)
             .with_url(self.site.start)
+            // macOS keeps the cookies in a store of its own, not in `profile_dir`, so
+            // `forget` couldn't remove them: don't keep them at all there
+            .with_incognito(cfg!(target_os = "macos"))
             .with_ipc_handler(move |req: wry::http::Request<String>| {
                 if let Ok(mut u) = ua.lock() {
                     *u = Some(req.body().clone());
