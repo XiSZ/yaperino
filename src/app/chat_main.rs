@@ -1258,8 +1258,62 @@ impl LiveApp {
                 CardAction::OpenChannel(c) => act.open_channel = Some(c),
             }
         }
-        self.popup_windows(ui.ctx(), &mut act);
         self.apply_main_actions(act);
+        if !self.popups.is_empty() {
+            let before = self.main_dialogs();
+            let mut act = MainActions::default();
+            self.popup_windows(ui.ctx(), &mut act);
+            self.apply_popup_actions(act, before);
+        }
+    }
+
+    /// What a pop-out asked for. Usercards, dialogs and the like open in the main window,
+    /// which may be minimized or in the tray: show it when one opened (`before`: those open
+    /// before the pop-outs were drawn) or was asked for again.
+    fn apply_popup_actions(&mut self, act: MainActions, before: [Option<String>; 11]) {
+        let again = act.usercard.is_some() || act.thread.is_some();
+        self.apply_main_actions(act);
+        let now = self.main_dialogs();
+        if again || now.iter().zip(&before).any(|(n, b)| n.is_some() && n != b) {
+            self.raise_main_window();
+        }
+    }
+
+    /// The windows drawn inside the main window that are open now, and what each is for.
+    fn main_dialogs(&self) -> [Option<String>; 11] {
+        let user = |group: &str, name: &str, p: Platform| format!("{group} {name} {p:?}");
+        [
+            self.usercard
+                .as_ref()
+                .map(|c| user(&c.group, &c.name, c.platform)),
+            self.user_log
+                .as_ref()
+                .map(|l| user(&l.group, &l.name, l.platform)),
+            self.thread.as_ref().map(|(key, id)| format!("{key} {id}")),
+            self.global_search.as_ref().map(|_| String::new()),
+            self.unban_win.as_ref().map(|w| w.channel.clone()),
+            self.modlog_win.as_ref().map(|w| w.channel.clone()),
+            self.info.clone(),
+            self.links_edit.as_ref().map(|(group, _)| group.clone()),
+            self.open_dialog
+                .as_ref()
+                .map(|_| self.change_channel.clone().unwrap_or_default()),
+            self.emote_menu.then(String::new),
+            self.chatters.as_ref().map(|(key, _)| key.clone()),
+        ]
+    }
+
+    /// Shows the main window, also from the tray or minimized (Focus alone does neither).
+    pub(super) fn raise_main_window(&self) {
+        if let Some(h) = self.hwnd {
+            crate::tray::show(h);
+        }
+        for cmd in [
+            egui::ViewportCommand::Minimized(false),
+            egui::ViewportCommand::Focus,
+        ] {
+            self.ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, cmd);
+        }
     }
 
     /// Splits side by side with a 1 px gap, like Chatterino.
@@ -3854,6 +3908,36 @@ mod action_tests {
             [step(false), step(false), step(false)],
             ["two", "draft", "draft"]
         );
+    }
+
+    #[test]
+    fn a_window_asked_for_in_a_popup_shows_the_main_window() {
+        let mut app = sample_app();
+        let key = app.chats[0].login.clone();
+        // the commands sent to the main window by one frame
+        let mut raised = |act: MainActions| {
+            let ctx = app.ctx.clone();
+            let mut act = Some(act);
+            let mut out = ctx.run_ui(Default::default(), |_| {
+                if let Some(act) = act.take() {
+                    let before = app.main_dialogs();
+                    app.apply_popup_actions(act, before);
+                }
+            });
+            out.textures_delta.clear();
+            out.viewport_output[&egui::ViewportId::ROOT]
+                .commands
+                .contains(&egui::ViewportCommand::Minimized(false))
+        };
+        assert!(raised(MainActions {
+            chatters: Some(key.clone()),
+            ..Default::default()
+        }));
+        // the chatters list stays open; a click on a split isn't a window
+        assert!(!raised(MainActions {
+            focus: Some(key),
+            ..Default::default()
+        }));
     }
 
     #[test]

@@ -2085,16 +2085,7 @@ impl LiveApp {
                     "Do nothing" => {}
                     _ => {
                         self.open_chat(&group, &name);
-                        // the window may be in the tray or minimized: Focus alone shows neither
-                        if let Some(h) = self.hwnd {
-                            crate::tray::show(h);
-                        }
-                        for cmd in [
-                            egui::ViewportCommand::Minimized(false),
-                            egui::ViewportCommand::Focus,
-                        ] {
-                            self.ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, cmd);
-                        }
+                        self.raise_main_window();
                     }
                 },
                 SideMsg::Uploaded(group, r) => match r {
