@@ -247,6 +247,10 @@ struct JoinQueue {
     sent: std::collections::VecDeque<Instant>,
 }
 
+/// A dead connection (sleep, Wi-Fi change) shows only when our PING stays unanswered.
+const PING_EVERY: Duration = Duration::from_secs(60);
+const PONG_WITHIN: Duration = Duration::from_secs(30);
+
 const JOIN_BURST: usize = 15;
 const JOIN_WINDOW: Duration = Duration::from_secs(11);
 
@@ -441,12 +445,12 @@ fn session(st: &mut State, cmds: &Receiver<Cmd>, emit: &impl Fn(Event)) -> Resul
         while let Some(ch) = joins.next(Instant::now()) {
             text(&mut ws, format!("JOIN #{ch}"))?;
         }
-        if last_ping.elapsed() > Duration::from_secs(240) {
+        if last_ping.elapsed() > PING_EVERY {
             text(&mut ws, "PING :keepalive".into())?;
             last_ping = Instant::now();
         }
         // our PING went out at least 30 s ago and nothing came back
-        if last_heard.elapsed() > Duration::from_secs(240 + 30) {
+        if last_heard.elapsed() > PING_EVERY + PONG_WITHIN {
             return Err("no answer from Twitch".into());
         }
         let read = ws.read();
