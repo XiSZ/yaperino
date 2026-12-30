@@ -471,8 +471,15 @@ fn absolute(img: &str, page: &str) -> String {
 /// A chat word as a link to open: http(s)://... or www...., without the punctuation after
 /// it ("look: https://x.y/z." -> "https://x.y/z").
 pub fn link_of(word: &str) -> Option<String> {
-    let w = word.trim_end_matches(['.', ',', '!', '?', ')', ']', ';', ':', '"', '\'']);
-    let w = w.trim_start_matches(['(', '[', '"', '\'']);
+    let mut w = word.trim_start_matches(['(', '[', '"', '\'']);
+    loop {
+        w = w.trim_end_matches(['.', ',', '!', '?', ']', ';', ':', '"', '\'']);
+        match w.strip_suffix(')') {
+            // a ")" without its "(" belongs to the sentence, "Foo_(bar)" to the link
+            Some(rest) if w.matches(')').count() > w.matches('(').count() => w = rest,
+            _ => break,
+        }
+    }
     let url = if w.starts_with("https://") || w.starts_with("http://") {
         w.to_string()
     } else if w.starts_with("www.") && w.len() > 6 {
@@ -614,6 +621,14 @@ mod tests {
         assert_eq!(
             link_of("(https://example.com)."),
             Some("https://example.com".into())
+        );
+        assert_eq!(
+            link_of("https://en.wikipedia.org/wiki/Foo_(bar)"),
+            Some("https://en.wikipedia.org/wiki/Foo_(bar)".into())
+        );
+        assert_eq!(
+            link_of("(https://en.wikipedia.org/wiki/Foo_(bar))."),
+            Some("https://en.wikipedia.org/wiki/Foo_(bar)".into())
         );
         assert_eq!(
             link_of("www.example.com"),
