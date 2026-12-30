@@ -91,6 +91,24 @@ struct ChatTab {
     reply_to: Option<chat::Reply>,
 }
 
+impl ChatTab {
+    /// The Twitch channel whose emotes the tab's messages use.
+    fn emote_channel(&self) -> String {
+        self.twitch.clone().unwrap_or_else(|| self.login.clone())
+    }
+
+    /// Finds the emotes in every line again: after `loaded`'s emotes arrived (None = every
+    /// channel's).
+    fn refill(&mut self, loaded: Option<&str>, store: &Store) {
+        let channel = self.emote_channel();
+        if loaded.is_none_or(|c| c == channel) {
+            for line in self.lines.iter_mut() {
+                fill_segments(line, store, &channel);
+            }
+        }
+    }
+}
+
 /// A tab key -> (its first platform, the channel name there).
 fn tab_primary(key: &str) -> (Platform, String) {
     for (prefix, p) in [
@@ -1367,7 +1385,10 @@ impl LiveApp {
                     let again_none =
                         n == 0 && self.emotes.channels.get(&ch).is_some_and(|s| s.len() == 0);
                     self.emotes.channels.insert(ch.clone(), set);
-                    if let Some(tab) = self.chats.iter_mut().find(|t| t.login == ch && !again_none)
+                    if let Some(tab) = self
+                        .chats
+                        .iter_mut()
+                        .find(|t| t.emote_channel() == ch && !again_none)
                     {
                         push_line(
                             tab,
@@ -1387,12 +1408,7 @@ impl LiveApp {
         // lines that arrived before the emotes: find their emotes again
         for which in redo {
             for tab in &mut self.chats {
-                if which.as_ref().is_none_or(|c| *c == tab.login) {
-                    let login = tab.login.clone();
-                    for line in tab.lines.iter_mut() {
-                        fill_segments(line, &self.emotes, &login);
-                    }
-                }
+                tab.refill(which.as_deref(), &self.emotes);
             }
         }
     }
@@ -1440,10 +1456,7 @@ impl LiveApp {
     fn apply_emote_switches(&mut self) {
         self.emotes.off = self.settings.emotes_off;
         for tab in &mut self.chats {
-            let channel = tab.twitch.clone().unwrap_or_else(|| tab.login.clone());
-            for line in tab.lines.iter_mut() {
-                fill_segments(line, &self.emotes, &channel);
-            }
+            tab.refill(None, &self.emotes);
         }
     }
 
@@ -2765,8 +2778,7 @@ fn push_line(tab: &mut ChatTab, mut line: ChatLine, store: &Store) {
     let limit = MESSAGE_LIMIT
         .load(std::sync::atomic::Ordering::Relaxed)
         .clamp(50, 5000);
-    let channel = tab.twitch.clone().unwrap_or_else(|| tab.login.clone());
-    fill_segments(&mut line, store, &channel);
+    fill_segments(&mut line, store, &tab.emote_channel());
     if COLLAPSE_REPEATS.load(std::sync::atomic::Ordering::Relaxed) {
         if let Some(last) = tab.lines.back_mut() {
             if collapse_repeat(last, &line) {
@@ -3063,6 +3075,66 @@ impl eframe::App for LiveApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_kick_tab_shows_the_emotes_of_its_twitch_channel() {
+        let line = ChatLine::Msg {
+            time: String::new(),
+            name: "a".into(),
+            color: None,
+            text: "hi catJAM".into(),
+            action: false,
+            own: false,
+            emotes: Vec::new(),
+            badges: Vec::new(),
+            segs: Vec::new(),
+            platform: Platform::Twitch,
+            msg_id: String::new(),
+            user_id: String::new(),
+            reply: None,
+        };
+        let mut tab = ChatTab {
+            login: "kick:streamer-k".into(),
+            display: String::new(),
+            lines: VecDeque::from([line]),
+            input: String::new(),
+            twitch: Some("streamer".into()),
+            unread: false,
+            mentioned: false,
+            search: None,
+            history: Vec::new(),
+            history_pos: 0,
+            ac_sel: 0,
+            ac_dismissed: None,
+            tab_cycle: None,
+            spell_menu: None,
+            pending_image: None,
+            reply_to: None,
+        };
+        let has_emote = |tab: &ChatTab| {
+            matches!(&tab.lines[0], ChatLine::Msg { segs, .. }
+                if segs.iter().any(|s| matches!(s, emotes::Seg::Emote(_))))
+        };
+        let mut store = Store::default();
+        let emote = emotes::Emote {
+            name: "catJAM".into(),
+            url: String::new(),
+            provider: emotes::Provider::SevenTv,
+        };
+        let set = emotes::Set {
+            seventv: [("catJAM".to_string(), emote)].into(),
+            ..Default::default()
+        };
+        store.channels.insert("streamer".into(), set);
+
+        tab.refill(Some("other"), &store);
+        assert!(!has_emote(&tab));
+        tab.refill(Some("streamer"), &store);
+        assert!(has_emote(&tab));
+        // the global emotes arriving later don't take them away
+        tab.refill(None, &store);
+        assert!(has_emote(&tab));
+    }
 
     #[test]
     fn a_failed_live_check_keeps_only_what_it_left_open() {
