@@ -4,6 +4,7 @@
 //! and session. Settings > General > Links turns it off.
 
 use std::collections::HashMap;
+use std::io::Read;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
@@ -24,6 +25,8 @@ pub struct Preview {
 /// still unpack into gigabytes of pixels.
 const MAX_PICTURE_BYTES: u64 = 1024 * 1024;
 const MAX_PICTURE_SIDE: u32 = 2048;
+/// How much of a page is read for its title and picture.
+const MAX_PAGE_BYTES: u64 = 512 * 1024;
 /// Finished previews kept; older ones (and their decoded pictures) are dropped and load
 /// again if hovered, so a long session doesn't pile up megabytes per link.
 const MAX_CACHED: usize = 50;
@@ -250,13 +253,14 @@ fn fetch(url: &str) -> Option<Preview> {
     if !kind.contains("html") {
         return None;
     }
-    let html = r
-        .body_mut()
-        .with_config()
-        .limit(512 * 1024)
-        .read_to_string()
+    // a bigger page is cut off, not refused: its title and picture are at the top
+    let mut raw = Vec::new();
+    r.body_mut()
+        .as_reader()
+        .take(MAX_PAGE_BYTES)
+        .read_to_end(&mut raw)
         .ok()?;
-    let mut p = from_html(&html, url);
+    let mut p = from_html(&String::from_utf8_lossy(&raw), url);
     // the page's picture is downloaded here with the same checks, never by egui's own web
     // loader (which follows redirects anywhere and has no size limit)
     p.picture = p.image.as_deref().and_then(|i| {
