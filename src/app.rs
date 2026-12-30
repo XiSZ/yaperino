@@ -846,6 +846,8 @@ impl LiveApp {
                 self.close_chat(i);
             }
         }
+        // each chat joined became the active one: typing goes to the tab shown
+        self.focus_first_split();
     }
 
     /// Puts the open tabs, splits and pop-outs into the settings, as they're saved.

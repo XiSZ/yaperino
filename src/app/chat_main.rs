@@ -288,7 +288,7 @@ impl LiveApp {
         }
     }
 
-    fn focus_first_split(&mut self) {
+    pub(super) fn focus_first_split(&mut self) {
         if let Some(key) = self
             .pages
             .get(self.active_page)
