@@ -174,12 +174,13 @@ fn run(rx: Receiver<EsCmd>, emit: impl Fn(EsEvent)) {
         if backoff > 0 {
             std::thread::sleep(Duration::from_secs(backoff));
         }
+        let started = Instant::now();
         match session(&mut st, &rx, &emit) {
             Ok(true) => return,
             Ok(false) => backoff = 0,
             // an expired sign-in waits for a new one, then connects right away
             Err(_) if st.expired => backoff = 0,
-            Err(_) => backoff = (backoff * 2).clamp(2, 60),
+            Err(_) => backoff = crate::chat::next_backoff(backoff, started.elapsed()),
         }
     }
 }
