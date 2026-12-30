@@ -511,7 +511,9 @@ impl LiveApp {
     }
 
     fn popup_page(&mut self, p: usize) {
-        if p < self.pages.len() && !self.pages[p].locked && !self.settings.tabs_locked {
+        // an empty tab stays: its window would show nothing and couldn't be filled or closed
+        let pops = |pg: &TabPage| !pg.locked && !pg.splits.is_empty();
+        if self.pages.get(p).is_some_and(pops) && !self.settings.tabs_locked {
             let page = self.remove_page(p);
             let id = self.next_popup;
             self.next_popup += 1;
@@ -530,7 +532,7 @@ impl LiveApp {
         // out of the pop-outs it shares with other splits; one of its own stays as it is
         let mut alone = false;
         for (_, pg) in &mut self.popups {
-            if pg.splits.iter().all(|k| k == key) {
+            if !pg.splits.is_empty() && pg.splits.iter().all(|k| k == key) {
                 alone = true;
             } else {
                 pg.splits.retain(|k| k != key);
@@ -3875,6 +3877,20 @@ mod action_tests {
             let shown: Vec<_> = app.popups.iter().map(|(_, pg)| &pg.splits[..]).collect();
             assert_eq!(shown, [&splits[..1], &splits[1..]]);
         }
+    }
+
+    #[test]
+    fn an_empty_pop_out_never_swallows_a_chat() {
+        let mut app = sample_app();
+        app.new_empty_tab();
+        let empty = app.pages.len() - 1;
+        app.popup_page(empty);
+        assert!(app.popups.is_empty(), "an empty tab has nothing to pop out");
+        let key = app.pages[0].splits[0].clone();
+        app.popups.push((99, TabPage::default()));
+        app.popup_split(&key);
+        let shown = |pg: &TabPage| pg.splits.contains(&key);
+        assert!(app.pages.iter().any(shown) || app.popups.iter().any(|(_, pg)| shown(pg)));
     }
 
     #[test]
