@@ -51,29 +51,7 @@ impl LiveApp {
                 })
                 .collect()
         };
-        // (tab name, sections of (heading, emotes))
-        type EmoteTab<'a> = (&'a str, Vec<(String, Vec<emotes::Emote>)>);
-        let mut tabs: Vec<EmoteTab> = Vec::new();
-        // Favourite holds only what you added; the emotes you used are under Recent
-        tabs.push((
-            "Favourite",
-            vec![(
-                "Favourite".into(),
-                to_emotes(&self.settings.emote_favourites),
-            )],
-        ));
-        tabs.push((
-            "Recent",
-            vec![("Recent".into(), to_emotes(&self.settings.recent_emotes))],
-        ));
-        let mut kinds: Vec<String> = self
-            .emotes
-            .user_twitch
-            .iter()
-            .map(|(k, _)| k.clone())
-            .collect();
-        kinds.sort();
-        kinds.dedup();
+        const TABS: [&str; 6] = ["Favourite", "Recent", "Subs", "Channel", "Global", "Emojis"];
         let kind_list = |k: &str| -> Vec<emotes::Emote> {
             self.emotes
                 .user_twitch
@@ -82,41 +60,54 @@ impl LiveApp {
                 .map(|(_, e)| e.clone())
                 .collect()
         };
+        // your own Twitch emotes: the global sets, or the others
+        let kind_sets = |global: bool| -> Vec<(String, Vec<emotes::Emote>)> {
+            let kinds: std::collections::BTreeSet<&String> =
+                self.emotes.user_twitch.iter().map(|(k, _)| k).collect();
+            kinds
+                .into_iter()
+                .filter(|k| k.to_lowercase().contains("global") == global)
+                .map(|k| (k.clone(), kind_list(k)))
+                .collect()
+        };
         let sorted = |m: &emotes::EmoteMap| -> Vec<emotes::Emote> {
             let mut v: Vec<emotes::Emote> = m.values().cloned().collect();
-            v.sort_by_key(|e| e.name.to_lowercase());
+            v.sort_by_cached_key(|e| e.name.to_lowercase());
             v
         };
-        tabs.push((
-            "Subs",
-            kinds
-                .iter()
-                .filter(|k| !k.to_lowercase().contains("global"))
-                .map(|k| (k.clone(), kind_list(k)))
-                .collect(),
-        ));
-        let mut channel_sets: Vec<(String, Vec<emotes::Emote>)> = Vec::new();
-        if let Some(set) = self.emotes.channels.get(&channel) {
-            channel_sets.push(("FrankerFaceZ".into(), sorted(&set.ffz)));
-            channel_sets.push(("BetterTTV".into(), sorted(&set.bttv)));
-            channel_sets.push(("7TV".into(), sorted(&set.seventv)));
-        }
-        if let Some(sets) = self.emotes.kick_sets.get(&group) {
-            for (name, list) in sets {
-                channel_sets.push((name.clone(), list.clone()));
+        // a tab's sections of (heading, emotes), made only for the tabs being drawn: this
+        // runs every frame, and a channel can have thousands of emotes
+        let sets_of = |tab: &str| -> Vec<(String, Vec<emotes::Emote>)> {
+            match tab {
+                // Favourite holds only what you added; the emotes you used are under Recent
+                "Favourite" => vec![(
+                    "Favourite".into(),
+                    to_emotes(&self.settings.emote_favourites),
+                )],
+                "Recent" => vec![("Recent".into(), to_emotes(&self.settings.recent_emotes))],
+                "Subs" => kind_sets(false),
+                "Channel" => {
+                    let mut sets = Vec::new();
+                    if let Some(set) = self.emotes.channels.get(&channel) {
+                        sets.push(("FrankerFaceZ".into(), sorted(&set.ffz)));
+                        sets.push(("BetterTTV".into(), sorted(&set.bttv)));
+                        sets.push(("7TV".into(), sorted(&set.seventv)));
+                    }
+                    if let Some(kick) = self.emotes.kick_sets.get(&group) {
+                        sets.extend(kick.iter().cloned());
+                    }
+                    sets
+                }
+                "Global" => {
+                    let mut sets = kind_sets(true);
+                    sets.push(("FrankerFaceZ".into(), sorted(&self.emotes.global.ffz)));
+                    sets.push(("BetterTTV".into(), sorted(&self.emotes.global.bttv)));
+                    sets.push(("7TV".into(), sorted(&self.emotes.global.seventv)));
+                    sets
+                }
+                _ => Vec::new(),
             }
-        }
-        tabs.push(("Channel", channel_sets));
-        let mut global: Vec<(String, Vec<emotes::Emote>)> = kinds
-            .iter()
-            .filter(|k| k.to_lowercase().contains("global"))
-            .map(|k| (k.clone(), kind_list(k)))
-            .collect();
-        global.push(("FrankerFaceZ".into(), sorted(&self.emotes.global.ffz)));
-        global.push(("BetterTTV".into(), sorted(&self.emotes.global.bttv)));
-        global.push(("7TV".into(), sorted(&self.emotes.global.seventv)));
-        tabs.push(("Global", global));
-        tabs.push(("Emojis", Vec::new()));
+        };
         let title = if shown_channel.is_empty() {
             "Emotes".to_string()
         } else {
@@ -140,7 +131,7 @@ impl LiveApp {
                 if q.is_empty() {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 2.0;
-                        for (i, (name, _)) in tabs.iter().enumerate() {
+                        for (i, name) in TABS.iter().enumerate() {
                             if crate::style::flat_tab(ui, name, self.emote_tab == i, crate::style::theme::c().accent).clicked() {
                                 self.emote_tab = i;
                             }
@@ -148,7 +139,7 @@ impl LiveApp {
                     });
                     ui.separator();
                 }
-                let tab = self.emote_tab.min(tabs.len() - 1);
+                let tab = TABS[self.emote_tab.min(TABS.len() - 1)];
                 egui::ScrollArea::vertical().id_salt("emote-scroll").auto_shrink([false, false]).show(ui, |ui| {
                     // one set: a centred title, then its emotes centred and wrapped
                     let mut set_ui = |ui: &mut egui::Ui, title: &str, list: Vec<&emotes::Emote>| {
@@ -176,8 +167,8 @@ impl LiveApp {
                     if !q.is_empty() {
                         // the search goes through every tab, each emote once
                         let mut seen = std::collections::HashSet::new();
-                        for (_, sets) in &tabs {
-                            for (title, list) in sets {
+                        for tab in TABS {
+                            for (title, list) in &sets_of(tab) {
                                 let hits: Vec<&emotes::Emote> = list.iter().filter(|e| e.name.to_lowercase().contains(&q) && seen.insert(e.url.clone())).collect();
                                 set_ui(ui, title, hits);
                             }
@@ -186,18 +177,18 @@ impl LiveApp {
                         if !emoji.is_empty() {
                             emoji_grid(ui, &emoji, act);
                         }
-                    } else if tabs[tab].0 == "Emojis" {
+                    } else if tab == "Emojis" {
                         let all: Vec<&(&str, &str)> = EMOJIS.iter().collect();
                         emoji_grid(ui, &all, act);
                     } else {
                         let mut any = false;
-                        for (title, list) in &tabs[tab].1 {
+                        for (title, list) in &sets_of(tab) {
                             any |= !list.is_empty();
                             set_ui(ui, title, list.iter().collect());
                         }
                         if !any {
                             ui.vertical_centered(|ui| {
-                                ui.weak(match tabs[tab].0 {
+                                ui.weak(match tab {
                                     "Favourite" => "Right-click an emote > Add to favourites.",
                                     "Recent" => "Emotes you use show up here.",
                                     "Subs" => "Sign in to Twitch to see your subscriber and follower emotes here.",
