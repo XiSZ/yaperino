@@ -102,6 +102,8 @@ pub fn install() -> Result<String, String> {
     let me = std::env::current_exe().map_err(|e| e.to_string())?;
     let dir = install_dir().ok_or("no LOCALAPPDATA folder")?;
     let exe = installed_exe().ok_or("no LOCALAPPDATA folder")?;
+    // an uninstall helper may still be trying: it must not remove this new copy
+    let _ = std::fs::remove_file(removal_marker(&dir));
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     if !running_installed() {
         std::fs::copy(&me, &exe).map_err(|e| {
@@ -179,23 +181,35 @@ pub fn uninstall() -> Result<(), String> {
         // waits, then removes the folder
         if running_installed() || std::fs::remove_dir_all(&dir).is_err() {
             #[cfg(windows)]
-            let _ = remove_later(&dir).spawn();
+            {
+                let marker = removal_marker(&dir);
+                std::fs::write(&marker, "").map_err(|e| format!("{}: {e}", marker.display()))?;
+                let _ = remove_later(&dir).spawn();
+            }
         }
     }
     Ok(())
 }
 
+/// The uninstall helper removes `dir` only while this file (next to it) exists.
+fn removal_marker(dir: &std::path::Path) -> PathBuf {
+    dir.with_extension("uninstall")
+}
+
 /// A hidden helper that waits about two seconds, then removes `dir`; while a program in it
-/// is still open it tries again, for about a minute.
+/// is still open it tries again, for about a minute. It stops when the marker is gone
+/// (Yaperino was installed again).
 #[cfg(windows)]
 fn remove_later(dir: &std::path::Path) -> Command {
     use std::os::windows::process::CommandExt;
     let mut cmd = Command::new(crate::paths::system32("cmd.exe"));
     // raw: cmd doesn't understand the \" that `args` would put around the path
     cmd.arg("/C").raw_arg(format!(
-        "ping -n 3 127.0.0.1 >nul & for /L %i in (1,1,60) do @(rmdir /s /q \"{0}\" 2>nul & \
-         if not exist \"{0}\" (exit 0) else ping -n 2 127.0.0.1 >nul)",
-        dir.display()
+        "ping -n 3 127.0.0.1 >nul & for /L %i in (1,1,60) do @((if not exist \"{1}\" exit 0) & \
+         rmdir /s /q \"{0}\" 2>nul & \
+         if not exist \"{0}\" (del /q \"{1}\" & exit 0) else ping -n 2 127.0.0.1 >nul)",
+        dir.display(),
+        removal_marker(dir).display()
     ));
     // so `ping` is found here first, and the helper doesn't sit in the folder it removes
     cmd.current_dir(crate::paths::system32(""));
@@ -220,9 +234,23 @@ mod tests {
             .stdout(std::process::Stdio::null())
             .spawn()
             .unwrap();
+        std::fs::write(removal_marker(&dir), "").unwrap();
         assert!(remove_later(&dir).status().unwrap().success());
         assert!(!dir.exists());
+        assert!(!removal_marker(&dir).exists());
         assert!(open.try_wait().unwrap().is_some());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_uninstall_helper_leaves_a_new_install_alone() {
+        let dir = std::env::temp_dir().join(format!("yaperino re test {}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("Yaperino.exe"), "new").unwrap();
+        // no marker: installing again took it away
+        assert!(remove_later(&dir).status().unwrap().success());
+        assert!(dir.join("Yaperino.exe").exists());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
