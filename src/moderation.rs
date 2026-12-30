@@ -191,6 +191,12 @@ pub struct ModAuth {
 
 /// "30s", "10m", "1h", "1d", "1w" -> seconds (Chatterino's timeout button units).
 pub fn parse_duration(s: &str) -> Option<u64> {
+    // Twitch allows 1 second to 2 weeks
+    duration_secs(s).filter(|secs| (1..=1_209_600).contains(secs))
+}
+
+/// The same units without the timeout limit: /followers goes up to 3 months.
+fn duration_secs(s: &str) -> Option<u64> {
     let s = s.trim().to_lowercase();
     let (num, unit) = s.split_at(s.find(|c: char| !c.is_ascii_digit()).unwrap_or(s.len()));
     let n: u64 = num.parse().ok()?;
@@ -202,9 +208,7 @@ pub fn parse_duration(s: &str) -> Option<u64> {
         "w" => 604_800,
         _ => return None,
     };
-    let secs = n.checked_mul(mult)?;
-    // Twitch allows 1 second to 2 weeks
-    (1..=1_209_600).contains(&secs).then_some(secs)
+    n.checked_mul(mult)
 }
 
 pub fn duration_text(secs: u64) -> String {
@@ -486,7 +490,7 @@ pub fn parse_command(text: &str) -> Option<Result<ModCommand, String>> {
             match rest
                 .parse::<u64>()
                 .ok()
-                .or_else(|| parse_duration(rest).map(|s| s / 60))
+                .or_else(|| duration_secs(rest).map(|s| s / 60))
             {
                 Some(m) if m <= 129_600 => m,
                 _ => return usage("/followers [duration, e.g. 10m, up to 3 months]"),
@@ -1142,6 +1146,8 @@ mod tests {
         assert_eq!(parse_duration("1d"), Some(86_400));
         assert_eq!(parse_duration("2w"), Some(1_209_600));
         assert_eq!(parse_duration("3w"), None);
+        assert_eq!(parse_duration("30d"), None);
+        assert_eq!(parse_duration("0s"), None);
         assert_eq!(parse_duration("x"), None);
         assert_eq!(parse_duration("99999999999999999999w"), None);
         assert_eq!(parse_duration("9999999999999999w"), None);
@@ -1171,6 +1177,12 @@ mod tests {
             Some(Some(ModCommand::Followers(Some(129_600))))
         );
         assert!(err("/followers 129601"));
+        // longer than a timeout may be, up to 3 months
+        assert_eq!(
+            p("/followers 30d"),
+            Some(Some(ModCommand::Followers(Some(43_200))))
+        );
+        assert!(err("/followers 91d"));
         // /timeout: a bad duration is an error, not a reason with 10 minutes
         assert!(err("/timeout bob 3w"));
         assert!(err("/timeout bob 5mins"));
