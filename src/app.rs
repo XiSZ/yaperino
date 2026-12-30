@@ -76,6 +76,9 @@ struct ChatTab {
     /// Sent messages for Up/Down in the input (Chatterino's previousMessage/nextMessage).
     history: Vec<String>,
     history_pos: usize,
+    /// What was typed and not sent when Up was first pressed: Down past the last sent message
+    /// brings it back.
+    draft: String,
     /// Completion (Chatterino): the selected suggestion, the word whose suggestions were
     /// closed with Escape, and Tab cycling (matches with their pictures, position, last
     /// inserted word).
@@ -94,6 +97,24 @@ struct ChatTab {
 }
 
 impl ChatTab {
+    /// Up / Down in the message box: the message sent before / after the shown one.
+    fn history_step(&mut self, up: bool) {
+        let last = self.history.len();
+        if up && self.history_pos > 0 {
+            if self.history_pos == last {
+                self.draft = std::mem::take(&mut self.input);
+            }
+            self.history_pos -= 1;
+            self.input = self.history[self.history_pos].clone();
+        } else if !up && self.history_pos < last {
+            self.history_pos += 1;
+            self.input = match self.history.get(self.history_pos) {
+                Some(sent) => sent.clone(),
+                None => std::mem::take(&mut self.draft),
+            };
+        }
+    }
+
     /// The Twitch channel whose emotes the tab's messages use.
     fn emote_channel(&self) -> String {
         self.twitch.clone().unwrap_or_else(|| self.login.clone())
@@ -1748,6 +1769,7 @@ impl LiveApp {
             search: None,
             history: Vec::new(),
             history_pos: 0,
+            draft: String::new(),
             ac_sel: 0,
             ac_dismissed: None,
             tab_cycle: None,
@@ -3181,6 +3203,7 @@ mod tests {
             search: None,
             history: Vec::new(),
             history_pos: 0,
+            draft: String::new(),
             ac_sel: 0,
             ac_dismissed: None,
             tab_cycle: None,

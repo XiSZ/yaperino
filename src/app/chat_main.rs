@@ -2122,17 +2122,8 @@ impl LiveApp {
                         i.key_pressed(egui::Key::ArrowDown),
                     )
                 });
-                if up && !tab.history.is_empty() {
-                    tab.history_pos = tab.history_pos.saturating_sub(1);
-                    tab.input = tab.history[tab.history_pos].clone();
-                }
-                if down && !tab.history.is_empty() {
-                    tab.history_pos = (tab.history_pos + 1).min(tab.history.len());
-                    tab.input = tab
-                        .history
-                        .get(tab.history_pos)
-                        .cloned()
-                        .unwrap_or_default();
+                if up || down {
+                    tab.history_step(up);
                 }
             }
             if r.lost_focus() && row.input(|i| i.key_pressed(egui::Key::Enter)) {
@@ -3837,6 +3828,32 @@ mod action_tests {
             let shown: Vec<_> = app.popups.iter().map(|(_, pg)| &pg.splits[..]).collect();
             assert_eq!(shown, [&splits[..1], &splits[1..]]);
         }
+    }
+
+    #[test]
+    fn up_and_down_keep_the_unsent_draft() {
+        let mut app = sample_app();
+        let tab = &mut app.chats[0];
+        tab.input = "draft".into();
+        let mut step = |up| {
+            tab.history_step(up);
+            tab.input.clone()
+        };
+        // nothing sent yet
+        assert_eq!([step(true), step(false)], ["draft", "draft"]);
+        let tab = &mut app.chats[0];
+        tab.history = vec!["one".into(), "two".into()];
+        tab.history_pos = 2;
+        let mut step = |up| {
+            tab.history_step(up);
+            tab.input.clone()
+        };
+        assert_eq!(step(false), "draft");
+        assert_eq!([step(true), step(true), step(true)], ["two", "one", "one"]);
+        assert_eq!(
+            [step(false), step(false), step(false)],
+            ["two", "draft", "draft"]
+        );
     }
 
     #[test]
