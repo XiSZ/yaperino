@@ -23,15 +23,23 @@ struct Hit {
     note: Option<String>,
 }
 
-/// The matching messages of one chat, oldest first (case-insensitive, author or text).
-fn matches(lines: &VecDeque<ChatLine>, query: &str) -> Vec<Hit> {
+/// The most matches shown per chat.
+const MAX_SHOWN: usize = 200;
+
+/// How many messages of one chat match, and the newest `MAX_SHOWN` of them, newest first
+/// (case-insensitive, author or text). Only those are copied: this runs every frame.
+fn matches(lines: &VecDeque<ChatLine>, query: &str) -> (usize, Vec<Hit>) {
     let q = query.trim().to_lowercase();
     if q.is_empty() {
-        return Vec::new();
+        return (0, Vec::new());
     }
-    lines
-        .iter()
-        .enumerate()
+    let mut found = lines.iter().enumerate().rev().filter(|(_, l)| {
+        matches!(l, ChatLine::Msg { name, text, .. }
+            if name.to_lowercase().contains(&q) || text.to_lowercase().contains(&q))
+    });
+    let hits: Vec<Hit> = found
+        .by_ref()
+        .take(MAX_SHOWN)
         .filter_map(|(i, l)| match l {
             ChatLine::Msg {
                 time,
@@ -40,7 +48,7 @@ fn matches(lines: &VecDeque<ChatLine>, query: &str) -> Vec<Hit> {
                 platform,
                 text,
                 ..
-            } if name.to_lowercase().contains(&q) || text.to_lowercase().contains(&q) => {
+            } => {
                 let note = lines
                     .get(i + 1)
                     .filter(|n| super::translate::is_note(n))
@@ -60,7 +68,8 @@ fn matches(lines: &VecDeque<ChatLine>, query: &str) -> Vec<Hit> {
             }
             _ => None,
         })
-        .collect()
+        .collect();
+    (hits.len() + found.count(), hits)
 }
 
 impl LiveApp {
@@ -78,7 +87,7 @@ impl LiveApp {
         let mut gs = self.global_search.take()?;
         let p = crate::style::theme::c();
         // the matches of every chat, grouped by tab (in tab order)
-        let groups: Vec<(String, String, Vec<Hit>)> = self
+        let groups: Vec<(String, String, (usize, Vec<Hit>))> = self
             .chats
             .iter()
             .map(|t| {
@@ -88,9 +97,9 @@ impl LiveApp {
                     matches(&t.lines, &gs.query),
                 )
             })
-            .filter(|(_, _, hits)| !hits.is_empty())
+            .filter(|(_, _, (n, _))| *n > 0)
             .collect();
-        let total: usize = groups.iter().map(|(_, _, h)| h.len()).sum();
+        let total: usize = groups.iter().map(|(_, _, (n, _))| n).sum();
         let mut open = true;
         let mut picked: Option<(String, String)> = None;
         let mut translate: Option<(String, ChatLine)> = None;
@@ -134,12 +143,12 @@ impl LiveApp {
                 .id_salt("global-search-results")
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
-                    for (key, display, hits) in &groups {
+                    for (key, display, (count, hits)) in &groups {
                         ui.add_space(4.0);
                         ui.horizontal(|ui| {
                             ui.label(egui::RichText::new(display).strong().color(p.strong_text));
                             ui.label(
-                                egui::RichText::new(format!("{}", hits.len()))
+                                egui::RichText::new(count.to_string())
                                     .small()
                                     .color(p.tab_text),
                             );
@@ -147,7 +156,7 @@ impl LiveApp {
                         // how many rows with the same message key so far
                         let mut same: HashMap<String, usize> = HashMap::new();
                         // newest first
-                        for h in hits.iter().rev().take(200) {
+                        for h in hits {
                             let row = ui
                                 .horizontal(|ui| {
                                     ui.spacing_mut().item_spacing.x = 4.0;
@@ -256,11 +265,22 @@ mod tests {
         ]
         .into_iter()
         .collect();
-        let hits = matches(&lines, "  ALICE ");
-        assert_eq!(hits.len(), 2);
-        assert_eq!(hits[0].name, "Alice");
-        assert_eq!(hits[1].name, "bob");
-        assert!(matches(&lines, "").is_empty());
+        let (n, hits) = matches(&lines, "  ALICE ");
+        assert_eq!((n, hits.len()), (2, 2));
+        assert_eq!(hits[0].name, "bob");
+        assert_eq!(hits[1].name, "Alice");
+        assert_eq!(matches(&lines, "").0, 0);
+    }
+
+    #[test]
+    fn many_matches_are_counted_but_only_the_newest_are_shown() {
+        let lines: VecDeque<ChatLine> = (0..MAX_SHOWN + 50)
+            .map(|i| msg("alice", &format!("message {i}")))
+            .collect();
+        let (n, hits) = matches(&lines, "alice");
+        assert_eq!((n, hits.len()), (MAX_SHOWN + 50, MAX_SHOWN));
+        assert_eq!(hits[0].text, format!("message {}", MAX_SHOWN + 49));
+        assert_eq!(hits[MAX_SHOWN - 1].text, "message 50");
     }
 
     #[test]
@@ -273,13 +293,13 @@ mod tests {
         ]
         .into_iter()
         .collect();
-        let hits = matches(&lines, "anna");
+        let (_, hits) = matches(&lines, "anna");
         assert_eq!(hits.len(), 2);
         assert_eq!(
-            hits[0].note.as_deref(),
+            hits[1].note.as_deref(),
             Some("Translated from German: Hello everyone")
         );
         // an ordinary system line under a message isn't its translation
-        assert_eq!(hits[1].note, None);
+        assert_eq!(hits[0].note, None);
     }
 }
