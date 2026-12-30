@@ -219,8 +219,9 @@ fn public_ip(ip: std::net::IpAddr) -> bool {
             } else if s[0] == 0x2002 {
                 public_v4(v4(s[1], s[2]))
             } else {
-                !(v.is_loopback()
-                    || v.is_unspecified()
+                // also ::, ::1 and the old ::a.b.c.d form, and the local NAT64 range
+                !(s[..6] == [0; 6]
+                    || s[..3] == [0x64, 0xff9b, 1]
                     || s[0] & 0xfe00 == 0xfc00
                     || s[0] & 0xffc0 == 0xfe80
                     || s[0] & 0xffc0 == 0xfec0)
@@ -230,8 +231,9 @@ fn public_ip(ip: std::net::IpAddr) -> bool {
 }
 
 /// ureq's own lookup, the one it connects to, held to the same rule: a name can answer
-/// differently the second time (DNS rebinding), after `is_public` has passed it. Behind a
-/// proxy the lookup is the proxy's (often at home), and the proxy finds the website itself.
+/// differently the second time (DNS rebinding), after `is_public` has passed it. Only the
+/// lookup of a proxy itself (often at home) is let through; behind one that looks names up
+/// itself, the proxy finds the website and this rule can't reach it.
 #[derive(Debug, Default)]
 struct PublicOnly(DefaultResolver);
 
@@ -243,7 +245,8 @@ impl Resolver for PublicOnly {
         timeout: NextTimeout,
     ) -> Result<ResolvedSocketAddrs, ureq::Error> {
         let found = self.0.resolve(uri, config, timeout)?;
-        if config.proxy().is_none() && !found.iter().all(|a| public_ip(a.ip())) {
+        let for_proxy = config.proxy().is_some_and(|p| p.uri() == uri);
+        if !for_proxy && !found.iter().all(|a| public_ip(a.ip())) {
             return Err(ureq::Error::HostNotFound);
         }
         Ok(found)
@@ -537,6 +540,22 @@ mod tests {
             .call()
             .unwrap_err();
         assert!(matches!(e, ureq::Error::HostNotFound), "{e}");
+
+        // a proxy that needs the name looked up here (SOCKS4) is no way around it
+        let through = |url: &str, proxy: &str| {
+            preview_agent()
+                .get(url)
+                .config()
+                .proxy(Some(ureq::Proxy::new(proxy).unwrap()))
+                .build()
+                .call()
+                .unwrap_err()
+        };
+        let e = through("http://127.0.0.1:9/", "socks4://127.0.0.1:9");
+        assert!(matches!(e, ureq::Error::HostNotFound), "{e}");
+        // the proxy itself may be at home: it is reached (and here refuses)
+        let e = through("http://example.com/", "http://127.0.0.1:9");
+        assert!(!matches!(e, ureq::Error::HostNotFound), "{e}");
     }
 
     #[test]
@@ -560,6 +579,8 @@ mod tests {
             "http://[64:ff9b::a9fe:a9fe]/",
             "http://[2002:c0a8:0001::1]/",
             "http://[2002:7f00:1::]/",
+            "http://[::7f00:1]/",
+            "http://[64:ff9b:1::a00:1]/",
             "http://192.0.0.8/",
             "http://198.18.0.1/",
             "http://198.19.255.1/",

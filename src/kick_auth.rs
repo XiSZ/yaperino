@@ -227,6 +227,10 @@ pub fn revoke(saved: KickSaved) {
     if saved.token.is_empty() && saved.refresh.is_empty() {
         return;
     }
+    // a secret that could not be decrypted stays here (secret.rs)
+    if !crate::secret::is_usable(&saved.client_secret) {
+        return;
+    }
     std::thread::spawn(move || {
         let auth = basic(&saved.client_id, &saved.client_secret);
         let tokens = [
