@@ -14,6 +14,7 @@
 use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 static EN_AFF: &str = include_str!("../assets/dictionaries/en_US.aff");
 static EN_DIC: &str = include_str!("../assets/dictionaries/en_US.dic");
@@ -62,7 +63,21 @@ const SOURCE: &str = "https://raw.githubusercontent.com/wooorm/dictionaries/main
 enum Load {
     Loading,
     Ready(Arc<spellbook::Dictionary>),
-    Failed(String),
+    /// Why, and when.
+    Failed(String, Instant),
+}
+
+/// How long after a failed download it is tried again.
+const RETRY: Duration = Duration::from_secs(60);
+
+/// Whether to (try to) load a language now: not asked for yet, or failed a while ago (no
+/// internet at that moment, say).
+fn should_load(state: Option<&Load>, now: Instant) -> bool {
+    match state {
+        None => true,
+        Some(Load::Failed(_, at)) => now.saturating_duration_since(*at) >= RETRY,
+        Some(_) => false,
+    }
 }
 
 fn loaded() -> &'static Mutex<HashMap<String, Load>> {
@@ -76,22 +91,21 @@ pub fn dictionaries(langs: &[String]) -> Option<Dicts> {
     let mut ready = Vec::new();
     let mut m = loaded().lock().ok()?;
     for code in langs {
-        match m.get(code) {
-            Some(Load::Ready(d)) => ready.push(d.clone()),
-            Some(_) => {}
-            None => {
-                m.insert(code.clone(), Load::Loading);
-                let c = code.clone();
-                std::thread::spawn(move || {
-                    let state = match load(&c) {
-                        Ok(d) => Load::Ready(Arc::new(d)),
-                        Err(e) => Load::Failed(e),
-                    };
-                    if let Ok(mut m) = loaded().lock() {
-                        m.insert(c, state);
-                    }
-                });
-            }
+        if let Some(Load::Ready(d)) = m.get(code) {
+            ready.push(d.clone());
+        }
+        if should_load(m.get(code), Instant::now()) {
+            m.insert(code.clone(), Load::Loading);
+            let c = code.clone();
+            std::thread::spawn(move || {
+                let state = match load(&c) {
+                    Ok(d) => Load::Ready(Arc::new(d)),
+                    Err(e) => Load::Failed(e, Instant::now()),
+                };
+                if let Ok(mut m) = loaded().lock() {
+                    m.insert(c, state);
+                }
+            });
         }
     }
     (!ready.is_empty()).then_some(Dicts(ready))
@@ -103,7 +117,7 @@ pub fn status(code: &str) -> Option<Result<bool, String>> {
     match loaded().lock().ok()?.get(code)? {
         Load::Loading => Some(Ok(false)),
         Load::Ready(_) => Some(Ok(true)),
-        Load::Failed(e) => Some(Err(e.clone())),
+        Load::Failed(e, _) => Some(Err(e.clone())),
     }
 }
 
@@ -375,6 +389,16 @@ mod tests {
         Dicts(vec![Arc::new(
             spellbook::Dictionary::new(EN_AFF, EN_DIC).unwrap(),
         )])
+    }
+
+    #[test]
+    fn a_failed_language_is_tried_again_later() {
+        let now = Instant::now();
+        assert!(should_load(None, now));
+        assert!(!should_load(Some(&Load::Loading), now + RETRY));
+        let failed = Load::Failed("no internet".into(), now);
+        assert!(!should_load(Some(&failed), now));
+        assert!(should_load(Some(&failed), now + RETRY));
     }
 
     #[test]
