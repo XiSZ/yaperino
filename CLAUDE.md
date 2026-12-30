@@ -122,6 +122,8 @@ Network tests: `LIVE_STREAMS_TEST_LOGIN` (Chatterino login-info format), then
 
 ## How the code is organised (follow these patterns)
 
+- **Background work goes in `LiveApp::logic`, not `ui`.** While the window is minimized or
+  covered eframe calls only `logic`: polling chats, alerts, logging and timers live there.
 - **UI collects, then applies.** Widgets write into `MainActions` (chat window) or
   `RowAction` (live list); `apply_main_actions` / `run_action` change the state after
   drawing. Add a field there instead of mutating state inside a closure.
