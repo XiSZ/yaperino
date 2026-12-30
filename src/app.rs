@@ -89,6 +89,8 @@ struct ChatTab {
     pending_image: Option<Arc<egui::ColorImage>>,
     /// The message the next Twitch message answers (message menu > Reply).
     reply_to: Option<chat::Reply>,
+    /// The platform picked for this chat's message box (None = the tab's own platform).
+    send_to: Option<Platform>,
 }
 
 impl ChatTab {
@@ -1494,7 +1496,18 @@ impl LiveApp {
     }
 
     /// Chatterino Commands: /trigger a b -> the command's text with {1}, {2}, {1+}, {channel}.
-    fn expand_command(&self, text: &str, channel: &str) -> String {
+    /// Where {channel} is the channel the message goes to.
+    fn expand_command(&self, text: &str, group: &str, platform: Platform) -> String {
+        let (primary, name) = tab_primary(group);
+        let twitch = match platform {
+            Platform::Twitch if primary != Platform::Twitch => self
+                .chats
+                .iter()
+                .find(|t| t.login == group)
+                .and_then(|t| t.twitch.clone()),
+            _ => None,
+        };
+        let channel = twitch.unwrap_or(name);
         let mut words = text.split_whitespace();
         let Some(first) = words.next() else {
             return text.to_string();
@@ -1506,7 +1519,7 @@ impl LiveApp {
         }) else {
             return text.to_string();
         };
-        let mut out = cmd.text.replace("{channel}", channel);
+        let mut out = cmd.text.replace("{channel}", &channel);
         for i in (1..=9).rev() {
             let rest = if args.len() >= i {
                 args[i - 1..].join(" ")
@@ -1741,12 +1754,9 @@ impl LiveApp {
             spell_menu: None,
             pending_image: None,
             reply_to: None,
+            send_to: None,
         });
         self.active_chat = self.chats.len() - 1;
-        if primary != Platform::Twitch {
-            // a tab opened from Kick/YouTube/TikTok sends there by default
-            self.settings.send_platform = primary;
-        }
         if self.demo {
             // the chat-window test also loads the real global emotes to show them
             if self.shot.as_ref().is_some_and(|s| s.chats) {
@@ -2333,8 +2343,12 @@ impl LiveApp {
     }
 
     fn send_message(&mut self, group: String, text: String, platform: Platform) {
-        let channel = tab_primary(&group).1;
-        let text = self.expand_command(&text, &channel);
+        let text = self.expand_command(&text, &group, platform);
+        self.send_expanded(group, text, platform);
+    }
+
+    /// Sends a text as it is: custom commands in it are already expanded.
+    fn send_expanded(&mut self, group: String, text: String, platform: Platform) {
         if text.trim().is_empty() {
             return;
         }
@@ -3130,6 +3144,12 @@ impl eframe::App for LiveApp {
 mod tests {
     use super::*;
 
+    /// The app of screenshot mode, with its sample chats: no sign-ins, files or network.
+    pub(super) fn sample_app() -> LiveApp {
+        let cc = eframe::CreationContext::_new_kittest(egui::Context::default());
+        LiveApp::new(&cc, Some(Shot::new(PathBuf::new())))
+    }
+
     #[test]
     fn a_kick_tab_shows_the_emotes_of_its_twitch_channel() {
         let line = ChatLine::Msg {
@@ -3164,6 +3184,7 @@ mod tests {
             spell_menu: None,
             pending_image: None,
             reply_to: None,
+            send_to: None,
         };
         let has_emote = |tab: &ChatTab| {
             matches!(&tab.lines[0], ChatLine::Msg { segs, .. }

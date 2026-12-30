@@ -1289,11 +1289,7 @@ impl LiveApp {
         let info = self.live_info(key);
         let options = self.send_options(key);
         let (primary, _) = tab_primary(key);
-        let mut chosen = if focused {
-            self.settings.send_platform
-        } else {
-            primary
-        };
+        let mut chosen = self.chats[idx].send_to.unwrap_or(primary);
         if !options.iter().any(|(p, r)| *p == chosen && r.is_ok()) {
             if let Some((p, _)) = options.iter().find(|(_, r)| r.is_ok()) {
                 chosen = *p;
@@ -2474,15 +2470,13 @@ impl LiveApp {
 
     fn apply_main_actions(&mut self, mut act: MainActions) {
         if let Some(key) = &act.focus {
-            if self.chat_index(key) != Some(self.active_chat) {
-                let (p, _) = tab_primary(key);
-                self.settings.send_platform = p;
-            }
             self.focus_key(key);
         }
         if let Some((key, p)) = act.platform_for {
             self.focus_key(&key);
-            self.settings.send_platform = p;
+            if let Some(t) = self.chats.iter_mut().find(|t| t.login == key) {
+                t.send_to = Some(p);
+            }
         }
         if let Some(p) = act.select_page {
             self.select_page(p);
@@ -2610,6 +2604,11 @@ impl LiveApp {
         if act.new_tab {
             self.new_empty_tab();
         }
+        // custom commands first, like Chatterino: what they expand to may itself be a command
+        // below, which must never reach a chat as text
+        if let Some((ch, text, platform)) = &mut act.send {
+            *text = self.expand_command(text, ch, *platform);
+        }
         // Moltorino's local commands: handled here and never sent to any chat
         if let Some((ch, text, _)) = act.send.as_ref() {
             if let Some(cmd) = local_command(text) {
@@ -2672,13 +2671,24 @@ impl LiveApp {
             self.open_channel_link(&name);
         }
         if let Some((ch, text, platform)) = act.send {
-            if self.demo {
+            if !self.demo && self.run_plugin_command(&ch, &text, platform) {
+                // a plugin command (Settings > Plugins): the plugin did what it wanted
+            } else if platform != Platform::Twitch
+                && crate::moderation::parse_command(&text).is_some()
+            {
+                self.push_to(
+                    &ch,
+                    ChatLine::System(format!(
+                        "Mod commands only work on Twitch: nothing was sent to {}",
+                        platform.label()
+                    )),
+                );
+            } else if self.demo {
                 let name = self
                     .account
                     .as_ref()
                     .map(|a| a.login.clone())
                     .unwrap_or_else(|| "you".into());
-                let text = self.expand_command(&text, &tab_primary(&ch).1);
                 self.push_to(
                     &ch,
                     ChatLine::Msg {
@@ -2697,9 +2707,8 @@ impl LiveApp {
                         reply: None,
                     },
                 );
-            } else if !self.run_plugin_command(&ch, &text, platform) {
-                // not a plugin command (Settings > Plugins): send it
-                self.send_message(ch, text, platform);
+            } else {
+                self.send_expanded(ch, text, platform);
             }
         }
         if let Some(k) = act.streamlink {
@@ -3678,5 +3687,80 @@ mod tab_move_tests {
         assert_eq!(carousel_window(20, 0), [17, 18, 19, 0, 1, 2, 3]);
         assert_eq!(carousel_window(20, 19), [16, 17, 18, 19, 0, 1, 2]);
         assert_eq!(carousel_window(0, 0), Vec::<usize>::new());
+    }
+}
+
+#[cfg(test)]
+mod action_tests {
+    use super::*;
+    use crate::app::tests::sample_app;
+
+    fn send(app: &mut LiveApp, key: &str, text: &str, p: Platform) -> String {
+        app.apply_main_actions(MainActions {
+            send: Some((key.into(), text.into(), p)),
+            ..Default::default()
+        });
+        let i = app.chat_index(key).unwrap();
+        match app.chats[i].lines.back().unwrap() {
+            ChatLine::System(t) => format!("system: {t}"),
+            ChatLine::Msg { text, .. } => format!("sent: {text}"),
+            _ => String::new(),
+        }
+    }
+
+    #[test]
+    fn a_mod_command_never_goes_out_as_chat_text() {
+        let mut app = sample_app();
+        app.settings.commands = [
+            ("b", "/ban {1}"),
+            ("twice", "/b {1}"),
+            ("hi", "hi {channel}"),
+        ]
+        .map(|(trigger, text)| CustomCommand {
+            trigger: trigger.into(),
+            text: text.into(),
+        })
+        .to_vec();
+        app.open_chat("kick:slug", "slug");
+        let twitch = app.chats[0].login.clone();
+        let refused = "system: Mod commands only work on Twitch";
+        for text in ["/ban someone", "/b someone", "/ban", "/timeout someone 10"] {
+            // on Twitch it's a mod command (the sample app doesn't know the channel's id)
+            let line = send(&mut app, &twitch, text, Platform::Twitch);
+            assert!(line.starts_with("system: "), "{text}: {line}");
+            assert!(!line.starts_with(refused), "{text}: {line}");
+            for (key, p) in [("kick:slug", Platform::Kick), (&twitch, Platform::YouTube)] {
+                let line = send(&mut app, key, text, p);
+                assert!(line.starts_with(refused), "{text}: {line}");
+            }
+        }
+        // expanded once only, for the channel it goes to
+        let line = send(&mut app, &twitch, "/twice someone", Platform::Twitch);
+        assert_eq!(line, "sent: /b someone");
+        assert_eq!(
+            send(&mut app, "kick:slug", "/hi", Platform::Kick),
+            "sent: hi slug"
+        );
+        let kick = app.chat_index("kick:slug").unwrap();
+        app.chats[kick].twitch = Some("slug_tv".into());
+        assert_eq!(
+            send(&mut app, "kick:slug", "/hi", Platform::Twitch),
+            "sent: hi slug_tv"
+        );
+    }
+
+    #[test]
+    fn the_picked_platform_belongs_to_its_chat() {
+        let mut app = sample_app();
+        app.open_chat("kick:slug", "slug");
+        let twitch = app.chats[0].login.clone();
+        app.apply_main_actions(MainActions {
+            platform_for: Some(("kick:slug".into(), Platform::Twitch)),
+            ..Default::default()
+        });
+        app.select_page(0);
+        assert_eq!(app.chats[app.chat_index(&twitch).unwrap()].send_to, None);
+        let kick = app.chat_index("kick:slug").unwrap();
+        assert_eq!(app.chats[kick].send_to, Some(Platform::Twitch));
     }
 }

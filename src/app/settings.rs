@@ -30,8 +30,6 @@ pub struct Settings {
     pub use_moltorino_kick: bool,
     /// Ask GitHub for new versions and offer them (Settings > About).
     pub check_updates: bool,
-    /// Which platform the message box sends to.
-    pub send_platform: Platform,
     /// Seconds between live checks.
     pub refresh_secs: u64,
     pub chat_font: f32,
@@ -232,7 +230,6 @@ impl Default for Settings {
             links: HashMap::new(),
             use_moltorino_kick: true,
             check_updates: true,
-            send_platform: Platform::Twitch,
             refresh_secs: REFRESH_SECS,
             chat_font: 13.0,
             timestamps: true,
