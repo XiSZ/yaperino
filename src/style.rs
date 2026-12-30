@@ -308,6 +308,9 @@ pub fn apply(ctx: &egui::Context, look: &Appearance) {
     } else {
         egui::Visuals::dark()
     };
+    // a spinner repaints the window on every frame for as long as one picture is loading; the
+    // loaders ask for a repaint themselves when a picture arrives
+    v.image_loading_spinners = false;
     // light themes need stronger steps: their pages are already a light grey
     let shade = |d: i16| p.shade(if p.light { d * 2 + 12 } else { d });
     v.panel_fill = p.window_bg;
@@ -1986,6 +1989,10 @@ pub fn emote_button(ui: &mut egui::Ui, e: &emotes::Emote) -> egui::Response {
     // every emote in the same cell, so the window is an even grid; the picture keeps its
     // shape inside it (wide emotes get smaller)
     let (rect, r) = ui.allocate_exact_size(Vec2::splat(40.0), Sense::click());
+    // scrolled out of view: neither loaded nor animated
+    if !ui.is_rect_visible(rect) {
+        return r;
+    }
     if r.hovered() {
         ui.painter()
             .rect_filled(rect, 6.0, theme::c().accent.gamma_multiply(0.25));
