@@ -360,8 +360,8 @@ pub struct LiveApp {
     matching: usize,
     /// The appearance last applied (applied again when Settings change it).
     applied_look: Option<crate::style::Appearance>,
-    /// The daily settings backup was looked at (once per start).
-    backup_checked: bool,
+    /// When the daily settings backup was last looked at.
+    backup_checked: Option<Instant>,
     /// Whether the Windows frame was last switched off (own title bar).
     applied_frame: Option<bool>,
     /// The chatters list (Chatterino's viewer list): the split it is for, and its search.
@@ -607,7 +607,7 @@ impl LiveApp {
             match_queued: HashSet::new(),
             matching: 0,
             applied_look: None,
-            backup_checked: false,
+            backup_checked: None,
             applied_frame: None,
             chatters: None,
             plugins: Default::default(),
@@ -3037,6 +3037,19 @@ impl eframe::App for LiveApp {
                 }
             }
         }
+        // Settings Manager: the daily automatic backup, looked at every hour, so it's also made
+        // when Yaperino runs for days
+        if self.settings.auto_backup
+            && !self.demo
+            && self.shot.is_none()
+            && self
+                .backup_checked
+                .is_none_or(|t| t.elapsed() >= Duration::from_secs(3600))
+        {
+            self.backup_checked = Some(Instant::now());
+            self.remember_tabs();
+            backup::auto_backup(&self.settings);
+        }
         // uptimes tick; check again for new streams on a timer
         ctx.request_repaint_after(Duration::from_secs(1));
     }
@@ -3053,13 +3066,6 @@ impl eframe::App for LiveApp {
         }
         if own_bar {
             resize_edges(&ctx);
-        }
-        // Settings Manager: the daily automatic backup (once per start)
-        if !self.backup_checked {
-            self.backup_checked = true;
-            if self.settings.auto_backup && !self.demo && self.shot.is_none() {
-                backup::auto_backup(&self.settings);
-            }
         }
         // Settings > Customization: theme, accent, font, zoom
         if self.applied_look.as_ref() != Some(&self.settings.appearance) {
