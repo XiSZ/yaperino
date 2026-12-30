@@ -7,11 +7,9 @@
 //! tab is joined again.
 
 use std::collections::{HashMap, HashSet};
-use std::net::TcpStream;
 use std::sync::mpsc::{Receiver, Sender};
 use std::time::{Duration, Instant};
-use tungstenite::stream::MaybeTlsStream;
-use tungstenite::{Message, WebSocket};
+use tungstenite::Message;
 
 pub const IRC_URL: &str = "wss://irc-ws.chat.twitch.tv:443";
 /// Twitch's message length limit.
@@ -133,8 +131,6 @@ impl Chat {
     }
 }
 
-type Ws = WebSocket<MaybeTlsStream<TcpStream>>;
-
 struct State {
     channels: HashSet<String>,
     auth: Option<(String, String)>,
@@ -228,19 +224,6 @@ enum Exit {
     Reconnect,
 }
 
-fn set_timeout(s: &MaybeTlsStream<TcpStream>) {
-    let t = Some(Duration::from_millis(100));
-    match s {
-        MaybeTlsStream::Plain(s) => {
-            let _ = s.set_read_timeout(t);
-        }
-        MaybeTlsStream::Rustls(s) => {
-            let _ = s.get_ref().set_read_timeout(t);
-        }
-        _ => {}
-    }
-}
-
 /// Channels waiting to be joined, sent at most JOIN_BURST per JOIN_WINDOW (Twitch's limit is
 /// about 20 per 10 seconds; a little under it leaves room).
 #[derive(Default)]
@@ -284,7 +267,7 @@ impl JoinQueue {
     }
 }
 
-fn text(ws: &mut Ws, line: String) -> Result<(), String> {
+fn text(ws: &mut crate::ws::Ws, line: String) -> Result<(), String> {
     if !line.starts_with("PASS ") {
         debug_irc(">", &line);
     }
@@ -313,8 +296,7 @@ fn clock_secs() -> String {
 }
 
 fn session(st: &mut State, cmds: &Receiver<Cmd>, emit: &impl Fn(Event)) -> Result<Exit, String> {
-    let (mut ws, _) = tungstenite::connect(IRC_URL).map_err(|e| e.to_string())?;
-    set_timeout(ws.get_ref());
+    let mut ws = crate::ws::connect(IRC_URL, Duration::from_millis(100))?;
     text(&mut ws, "CAP REQ :twitch.tv/tags twitch.tv/commands".into())?;
     let me = match st.login() {
         Some((login, token)) => {

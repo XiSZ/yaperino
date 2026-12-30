@@ -102,6 +102,7 @@ Network tests: `LIVE_STREAMS_TEST_LOGIN` (Chatterino login-info format), then
 | `style.rs` | theme palette, tab button, icons, `chat_lines` / `draw_line` (`ChatLook`, `LineAction`), #channel links, emote menu |
 | `chat.rs` | Twitch IRC (websocket), `ChatLine`, `Event`, `Cmd` |
 | `otherchat.rs`, `tiktokchat.rs` | Kick / YouTube chat, TikTok LIVE chat |
+| `ws.rs` | opens the chat websockets with time limits (`connect`); use it instead of `tungstenite::connect` |
 | `platforms.rs`, `fetch.rs`, `model.rs` | live status of channels on all platforms, the live list's data |
 | `account.rs` | Twitch device sign-in, `SCOPES`, `Account` (`missing_scopes`, `has_scope`) |
 | `kick_auth.rs`, `youtube_auth.rs`, `weblogin.rs` | Kick / YouTube sign-in (web login window via wry) |

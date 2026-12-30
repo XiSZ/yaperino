@@ -141,16 +141,6 @@ pub fn kick(
     Reader { stop }
 }
 
-fn set_short_timeout(
-    ws: &tungstenite::WebSocket<tungstenite::stream::MaybeTlsStream<std::net::TcpStream>>,
-) {
-    if let tungstenite::stream::MaybeTlsStream::Rustls(s) = ws.get_ref() {
-        let _ = s
-            .get_ref()
-            .set_read_timeout(Some(Duration::from_millis(250)));
-    }
-}
-
 /// A Kick chat message event's data (a JSON string or object) -> a chat line.
 fn kick_message(data: &Value) -> Option<ChatLine> {
     let parsed;
@@ -195,8 +185,7 @@ fn centrifugo_session(
     stop: &AtomicBool,
     emit: &impl Fn(Event),
 ) -> Result<(), String> {
-    let (mut ws, _) = tungstenite::connect(url).map_err(|e| e.to_string())?;
-    set_short_timeout(&ws);
+    let mut ws = crate::ws::connect(url, Duration::from_millis(250))?;
     let connect = serde_json::json!({"connect": {"token": token, "name": "js"}, "id": 1});
     ws.send(Message::Text(connect.to_string().into()))
         .map_err(|e| e.to_string())?;
@@ -287,8 +276,7 @@ fn pusher_session(
     stop: &AtomicBool,
     emit: &impl Fn(Event),
 ) -> Result<(), String> {
-    let (mut ws, _) = tungstenite::connect(url).map_err(|e| e.to_string())?;
-    set_short_timeout(&ws);
+    let mut ws = crate::ws::connect(url, Duration::from_millis(250))?;
     let sub = serde_json::json!({"event": "pusher:subscribe", "data": {"auth": "", "channel": format!("chatrooms.{chatroom_id}.v2")}});
     ws.send(Message::Text(sub.to_string().into()))
         .map_err(|e| e.to_string())?;

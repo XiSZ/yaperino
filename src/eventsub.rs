@@ -10,10 +10,8 @@
 
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
-use std::net::TcpStream;
 use std::sync::mpsc::{Receiver, Sender};
 use std::time::{Duration, Instant};
-use tungstenite::stream::MaybeTlsStream;
 use tungstenite::Message;
 
 const URL: &str = "wss://eventsub.wss.twitch.tv/ws?keepalive_timeout_seconds=30";
@@ -186,25 +184,9 @@ fn run(rx: Receiver<EsCmd>, emit: impl Fn(EsEvent)) {
     }
 }
 
-fn set_timeout(s: &MaybeTlsStream<TcpStream>) {
-    let t = Some(Duration::from_millis(200));
-    match s {
-        MaybeTlsStream::Plain(s) => {
-            let _ = s.set_read_timeout(t);
-        }
-        MaybeTlsStream::Rustls(s) => {
-            let _ = s.get_ref().set_read_timeout(t);
-        }
-        _ => {}
-    }
-}
-
-type Ws = tungstenite::WebSocket<MaybeTlsStream<TcpStream>>;
-
 /// Connects and waits for the welcome: (socket, session id, keepalive seconds).
-fn connect(url: &str) -> Result<(Ws, String, u64), String> {
-    let (mut ws, _) = tungstenite::connect(url).map_err(|e| e.to_string())?;
-    set_timeout(ws.get_ref());
+fn connect(url: &str) -> Result<(crate::ws::Ws, String, u64), String> {
+    let mut ws = crate::ws::connect(url, Duration::from_millis(200))?;
     // the welcome carries the session id the subscriptions are made for
     let start = Instant::now();
     loop {
@@ -604,7 +586,7 @@ mod tests {
     #[test]
     #[ignore]
     fn twitch_eventsub_says_welcome() {
-        let (mut ws, _) = tungstenite::connect(URL).expect("connect");
+        let mut ws = crate::ws::connect(URL, Duration::from_secs(10)).expect("connect");
         // Twitch may ping first; the welcome is the first text message
         let text = (0..10)
             .find_map(|_| match ws.read().expect("read") {

@@ -38,6 +38,7 @@ mod tiktokchat;
 mod tray;
 mod update;
 mod weblogin;
+mod ws;
 mod youtube_auth;
 
 use std::path::PathBuf;

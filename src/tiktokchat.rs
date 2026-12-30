@@ -385,12 +385,7 @@ fn session(
         "Cookie",
         HeaderValue::from_str(&cookie).map_err(|e| e.to_string())?,
     );
-    let (mut ws, _) = tungstenite::connect(req).map_err(|e| e.to_string())?;
-    if let tungstenite::stream::MaybeTlsStream::Rustls(s) = ws.get_ref() {
-        let _ = s
-            .get_ref()
-            .set_read_timeout(Some(Duration::from_millis(250)));
-    }
+    let mut ws = crate::ws::connect(req, Duration::from_millis(250))?;
     ws.send(Message::Binary(enter_room(room_num).into()))
         .map_err(|e| e.to_string())?;
     emit(Event::Line(
