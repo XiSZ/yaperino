@@ -144,6 +144,8 @@ impl LiveApp {
                                     .color(p.tab_text),
                             );
                         });
+                        // how many rows with the same message key so far
+                        let mut same: HashMap<String, usize> = HashMap::new();
                         // newest first
                         for h in hits.iter().rev().take(200) {
                             let row = ui
@@ -166,7 +168,13 @@ impl LiveApp {
                                     );
                                 })
                                 .response;
-                            let click = ui.interact(row.rect, row.id.with("hit"), Sense::click());
+                            // the id goes by the message: an open menu or a click stays with it
+                            // when a new match moves the rows
+                            let line = super::translate::line_key(&h.line).unwrap_or_default();
+                            let nth = same.entry(line.clone()).or_default();
+                            *nth += 1;
+                            let id = ui.scope_id().with(("hit", key, line, *nth));
+                            let click = ui.interact(row.rect, id, Sense::click());
                             if click.hovered() {
                                 ui.painter().rect_filled(
                                     row.rect,

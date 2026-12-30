@@ -161,7 +161,10 @@ impl LiveApp {
                         let w = ui.available_width();
                         let body = body_galley(ui, s, &font, w - LEFT - RIGHT);
                         let h = row_height(&body);
-                        let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, h), Sense::click());
+                        let (rect, _) = ui.allocate_exact_size(Vec2::new(w, h), Sense::hover());
+                        // the id goes by the channel: an open menu or a click stays with it when
+                        // a refresh moves the rows
+                        let resp = ui.interact(rect, ui.scope_id().with(("stream", &s.login)), Sense::click());
                         if ui.is_rect_visible(rect) {
                             let mut icons = String::new();
                             if fav_ch.contains(&s.login) {
@@ -426,7 +429,10 @@ impl LiveApp {
                         let w = ui.available_width();
                         let body = body_galley(ui, s, font, w - LEFT - RIGHT);
                         let h = row_height(&body);
-                        let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, h), Sense::click());
+                        let (rect, _) = ui.allocate_exact_size(Vec2::new(w, h), Sense::hover());
+                        // by stream, as in the live list (a channel can be here twice)
+                        let id = ui.scope_id().with(("removed", &s.login, at));
+                        let resp = ui.interact(rect, id, Sense::click());
                         let header = format!(
                             "{} (offline {} ago, was live {})",
                             s.display_name,
