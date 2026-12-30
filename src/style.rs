@@ -825,6 +825,72 @@ fn line_key(line: &ChatLine) -> u64 {
     h.finish()
 }
 
+/// Moltorino's emote-only filter: the message is only emotes.
+fn emote_only(segs: &[Seg]) -> bool {
+    segs.iter().any(|s| matches!(s, Seg::Emote(_)))
+        && segs.iter().all(|s| match s {
+            Seg::Emote(_) => true,
+            Seg::Text(t) => t.trim().is_empty(),
+        })
+}
+
+/// Whether the search and the split's filters show this line.
+fn passes(line: &ChatLine, look: &ChatLook, channel: &str) -> bool {
+    if let Some(q) = look.search.as_ref().filter(|q| !q.is_empty()) {
+        let hay = match line {
+            ChatLine::Msg { name, text, .. } => {
+                format!("{} {}", name.to_lowercase(), text.to_lowercase())
+            }
+            ChatLine::System(t) => t.to_lowercase(),
+            ChatLine::AutoMod(h) => h.summary().to_lowercase(),
+        };
+        if !hay.contains(q.as_str()) {
+            return false;
+        }
+    }
+    // the split's filters (Chatterino's Filters): a message must pass all of them
+    let ChatLine::Msg {
+        name,
+        text,
+        own,
+        platform,
+        badges,
+        segs,
+        ..
+    } = line
+    else {
+        return true;
+    };
+    if look.filters.is_empty() || (*own && look.filter_skip_own) {
+        return true;
+    }
+    let input = crate::rules::FilterInput {
+        author: name,
+        content: text,
+        channel,
+        platform: platform.label(),
+        badges: badges.iter().map(|(set, _)| set.clone()).collect(),
+        emote_only: emote_only(segs),
+    };
+    look.filters.iter().all(|f| crate::rules::eval(f, &input))
+}
+
+/// What `passes` answered is remembered under this: the search and filters (`rules`), the
+/// line, and what can still change in it after it arrived (its emotes load later, repeats
+/// get counted, a held message gets decided). Running them again for every line on every
+/// frame cost milliseconds in a long chat.
+fn verdict_key(line: &ChatLine, rules: u64) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    (rules, line_key(line)).hash(&mut h);
+    match line {
+        ChatLine::Msg { segs, .. } => emote_only(segs).hash(&mut h),
+        ChatLine::AutoMod(m) => m.status.hash(&mut h),
+        ChatLine::System(_) => {}
+    }
+    h.finish()
+}
+
 /// Draws a chat; returns what an emote's right-click menu asked for.
 pub fn chat_lines(
     ui: &mut egui::Ui,
@@ -874,6 +940,27 @@ pub fn chat_lines(
                 .clone()
             });
             let mut heights = heights.lock().unwrap_or_else(|e| e.into_inner());
+            // None while neither a search nor a filter hides anything
+            let rules = (look.search.as_ref().is_some_and(|q| !q.is_empty())
+                || !look.filters.is_empty())
+            .then(|| {
+                use std::hash::{Hash, Hasher};
+                let mut h = std::collections::hash_map::DefaultHasher::new();
+                let filters = format!("{:?}", look.filters);
+                (&look.search, filters, look.filter_skip_own, channel).hash(&mut h);
+                h.finish()
+            });
+            let verdicts = ui.data_mut(|d| {
+                d.get_temp_mut_or_default::<std::sync::Arc<std::sync::Mutex<std::collections::HashMap<u64, bool>>>>(
+                    egui::Id::unique("line-verdicts"),
+                )
+                .clone()
+            });
+            let mut verdicts = verdicts.lock().unwrap_or_else(|e| e.into_inner());
+            // answering again costs no more than one frame did without this
+            if verdicts.len() > 50_000 {
+                verdicts.clear();
+            }
             for line in lines.iter() {
                 // Moltorino /hide: hidden here, not blocked
                 if let ChatLine::Msg {
@@ -884,47 +971,13 @@ pub fn chat_lines(
                         continue;
                     }
                 }
-                if let Some(q) = look.search.as_ref().filter(|q| !q.is_empty()) {
-                    let hay = match line {
-                        ChatLine::Msg { name, text, .. } => {
-                            format!("{} {}", name.to_lowercase(), text.to_lowercase())
-                        }
-                        ChatLine::System(t) => t.to_lowercase(),
-                        ChatLine::AutoMod(h) => h.summary().to_lowercase(),
-                    };
-                    if !hay.contains(q.as_str()) {
+                // search and filters hide lines before layout (Chatterino's channel filters)
+                if let Some(rules) = rules {
+                    let pass = *verdicts
+                        .entry(verdict_key(line, rules))
+                        .or_insert_with(|| passes(line, look, channel));
+                    if !pass {
                         continue;
-                    }
-                }
-                // the split's filters (Chatterino's Filters): a message must pass all of them
-                if !look.filters.is_empty() {
-                    if let ChatLine::Msg {
-                        name,
-                        text,
-                        own,
-                        platform,
-                        badges,
-                        segs,
-                        ..
-                    } = line
-                    {
-                        if !(*own && look.filter_skip_own) {
-                            let input = crate::rules::FilterInput {
-                                author: name,
-                                content: text,
-                                channel,
-                                platform: platform.label(),
-                                badges: badges.iter().map(|(set, _)| set.clone()).collect(),
-                                emote_only: segs.iter().any(|s| matches!(s, Seg::Emote(_)))
-                                    && segs.iter().all(|s| match s {
-                                        Seg::Emote(_) => true,
-                                        Seg::Text(t) => t.trim().is_empty(),
-                                    }),
-                            };
-                            if !look.filters.iter().all(|f| crate::rules::eval(f, &input)) {
-                                continue;
-                            }
-                        }
                     }
                 }
                 n += 1;
@@ -2011,7 +2064,7 @@ pub fn emote_button(ui: &mut egui::Ui, e: &emotes::Emote) -> egui::Response {
 
 #[cfg(test)]
 mod tests {
-    use super::{prune_heights, retry_wait};
+    use super::{prune_heights, retry_wait, verdict_key, ChatLine};
     use std::collections::{HashMap, HashSet};
     use std::time::Duration;
 
@@ -2054,6 +2107,21 @@ mod tests {
         assert_eq!(heights.len(), 3, "a map within its limit is left alone");
         prune_heights(&mut heights, &shown, salt, 2);
         assert_eq!(heights.keys().collect::<Vec<_>>(), [&(2 ^ salt)]);
+    }
+
+    #[test]
+    fn a_remembered_verdict_is_asked_again_when_the_line_changes() {
+        let mut line = ChatLine::AutoMod(Box::new(crate::chat::HeldMessage {
+            msg_id: "m1".into(),
+            ..Default::default()
+        }));
+        let waiting = verdict_key(&line, 1);
+        assert_eq!(verdict_key(&line, 1), waiting);
+        assert_ne!(verdict_key(&line, 2), waiting, "another search or filter");
+        if let ChatLine::AutoMod(held) = &mut line {
+            held.status = "approved".into();
+        }
+        assert_ne!(verdict_key(&line, 1), waiting, "a held message got decided");
     }
 
     #[test]
