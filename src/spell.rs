@@ -370,12 +370,14 @@ pub fn suggestions(dicts: &Dicts, word: &str) -> Vec<String> {
     out
 }
 
-/// Every word of a message as typed and without the punctuation around it (to look up
-/// which ones are emotes or names).
-pub fn word_forms(text: &str) -> Vec<&str> {
+/// The words of a message the dictionary doesn't know, as typed and without the
+/// punctuation around them (to look up which ones are emotes or names).
+pub fn unknown_words<'a>(dict: &Dicts, text: &'a str) -> Vec<&'a str> {
     words(text)
         .into_iter()
-        .flat_map(|(_, t)| [t, t.trim_matches(|c: char| !c.is_alphanumeric())])
+        .map(|(_, t)| [t, t.trim_matches(|c: char| !c.is_alphanumeric())])
+        .filter(|[_, word]| !dict.check(word))
+        .flatten()
         .collect()
 }
 

@@ -1764,7 +1764,7 @@ impl LiveApp {
         };
         let spell_dict = spell_dicts.as_ref();
         let spell_known = match spell_dict {
-            Some(_) => self.spell_known_words(idx),
+            Some(d) => self.spell_known_words(idx, d),
             None => HashSet::new(),
         };
         // the pinned message, where you moderate (Twitch's pins)
@@ -3044,31 +3044,18 @@ fn set_cursor_end(ctx: &egui::Context, id: egui::Id, text: &str) {
 impl LiveApp {
     /// Spellcheck: the words of a chat's message that are emotes there, chatters' names or
     /// own words (as typed, so the spellcheck can look them up).
-    fn spell_known_words(&self, idx: usize) -> HashSet<String> {
+    fn spell_known_words(&self, idx: usize, dict: &crate::spell::Dicts) -> HashSet<String> {
         let tab = &self.chats[idx];
-        // nothing typed: nothing to look up (this runs every frame for every split)
-        if tab.input.trim().is_empty() {
-            return HashSet::new();
-        }
-        let own: HashSet<String> = self
-            .settings
-            .spell_words
-            .iter()
-            .map(|w| w.to_lowercase())
-            .collect();
-        let chatters: HashSet<String> = tab
-            .lines
-            .iter()
-            .filter_map(|l| match l {
-                ChatLine::Msg { name, .. } => Some(name.to_lowercase()),
-                _ => None,
-            })
-            .collect();
+        // this runs every frame for every split with a message being typed, over all its
+        // lines: no lowercase copy of each name
+        let same = |name: &str, lw: &str| {
+            name.eq_ignore_ascii_case(lw) || (!lw.is_ascii() && name.to_lowercase() == lw)
+        };
         let channel = tab.twitch.clone().unwrap_or_else(|| tab.login.clone());
         let set = self.emotes.channels.get(&channel);
         let g = &self.emotes.global;
         let mut known = HashSet::new();
-        for w in crate::spell::word_forms(&tab.input) {
+        for w in crate::spell::unknown_words(dict, &tab.input) {
             let lw = w.to_lowercase();
             let in_map = |m: &emotes::EmoteMap| m.contains_key(w);
             let emote = set
@@ -3081,7 +3068,13 @@ impl LiveApp {
                     sets.iter()
                         .any(|(_, list)| list.iter().any(|e| e.name == w))
                 });
-            if emote || own.contains(&lw) || chatters.contains(&lw) {
+            let own = || self.settings.spell_words.iter().any(|o| same(o, &lw));
+            let chatter = || {
+                tab.lines
+                    .iter()
+                    .any(|l| matches!(l, ChatLine::Msg { name, .. } if same(name, &lw)))
+            };
+            if emote || own() || chatter() {
                 known.insert(w.to_string());
             }
         }
@@ -3947,6 +3940,40 @@ mod action_tests {
             push_recent(&mut list, i);
         }
         assert_eq!((list.len(), list[0], list[199]), (200, 5, 204));
+    }
+
+    #[test]
+    fn spellcheck_knows_chatters_and_own_words_in_any_case() {
+        let mut app = sample_app();
+        let langs = ["en".to_string()];
+        let dict = loop {
+            match crate::spell::dictionaries(&langs) {
+                Some(d) => break d,
+                None => std::thread::sleep(std::time::Duration::from_millis(20)),
+            }
+        };
+        app.settings.spell_words = vec!["Yapping".into()];
+        for name in ["Zqxchatter", "ÄRGERLIX"] {
+            app.chats[0].lines.push_back(ChatLine::Msg {
+                time: String::new(),
+                name: name.into(),
+                color: None,
+                text: String::new(),
+                action: false,
+                own: false,
+                emotes: Vec::new(),
+                badges: Vec::new(),
+                segs: Vec::new(),
+                platform: Platform::Twitch,
+                msg_id: String::new(),
+                user_id: String::new(),
+                reply: None,
+            });
+        }
+        app.chats[0].input = "hello zqxCHATTER, (yaPPing) ärgerlix mistke ".into();
+        let mut known: Vec<String> = app.spell_known_words(0, &dict).into_iter().collect();
+        known.sort();
+        assert_eq!(known, ["yaPPing", "zqxCHATTER", "ärgerlix"]);
     }
 
     #[test]
