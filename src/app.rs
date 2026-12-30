@@ -1336,18 +1336,24 @@ impl LiveApp {
         self.load_global_emotes();
         // known already: loading, or loaded with something. An empty set (no emotes, or the
         // providers didn't answer) is asked again when the channel is joined again.
-        if self.rooms.get(&ch) == Some(&id)
-            && self.emotes.channels.get(&ch).is_none_or(|s| s.len() > 0)
-        {
+        let known = self.rooms.get(&ch) == Some(&id);
+        let load_emotes = !known || self.emotes.channels.get(&ch).is_some_and(|s| s.len() == 0);
+        // badges need a sign-in, which may have come after the channel's emotes
+        let acc = self
+            .account
+            .clone()
+            .filter(|_| !known || !self.emotes.channel_badges.contains_key(&ch));
+        if !load_emotes && acc.is_none() {
             return;
         }
         self.rooms.insert(ch.clone(), id.clone());
         let tx = self.emotes_tx.clone();
         let ctx = self.ctx.clone();
-        let acc = self.account.clone();
         std::thread::spawn(move || {
-            let set = emotes::load_channel(&id);
-            let _ = tx.send(EmoteMsg::Channel(ch.clone(), set));
+            if load_emotes {
+                let set = emotes::load_channel(&id);
+                let _ = tx.send(EmoteMsg::Channel(ch.clone(), set));
+            }
             if let Some(acc) = acc {
                 let badges = emotes::load_badges(&acc.client_id, &acc.token, Some(&id));
                 let _ = tx.send(EmoteMsg::ChannelBadges(ch, badges));
@@ -1398,10 +1404,16 @@ impl LiveApp {
                     }
                     redo.push(Some(ch));
                 }
+                // Twitch always has global badges, so none means it failed: ask again on the
+                // next channel join
+                EmoteMsg::GlobalBadges(b) if b.is_empty() => self.global_badges_asked = false,
                 EmoteMsg::GlobalBadges(b) => self.emotes.global_badges = b,
                 EmoteMsg::UserTwitch(list) => self.emotes.user_twitch = list,
+                // none (it has none, or Twitch didn't answer): asked again on the next join
                 EmoteMsg::ChannelBadges(ch, b) => {
-                    self.emotes.channel_badges.insert(ch, b);
+                    if !b.is_empty() {
+                        self.emotes.channel_badges.insert(ch, b);
+                    }
                 }
             }
         }
