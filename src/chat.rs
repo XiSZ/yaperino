@@ -142,6 +142,8 @@ struct State {
     /// Twitch refused `auth`: read anonymously until a new Cmd::Auth arrives, instead of
     /// retrying the bad token forever (a Disconnected line in every tab each time).
     refused: bool,
+    /// Why the connection was lost, as told in the chats; None while connected.
+    lost: Option<String>,
 }
 
 impl State {
@@ -153,13 +155,23 @@ impl State {
 
 /// The wait before the next connect after a failed session. A session that ran a while
 /// was a working connection that dropped: start again from the shortest wait.
-fn next_backoff(backoff: u64, ran: Duration) -> u64 {
+pub(crate) fn next_backoff(backoff: u64, ran: Duration) -> u64 {
     let backoff = if ran > Duration::from_secs(60) {
         0
     } else {
         backoff
     };
     (backoff * 2).clamp(2, 30)
+}
+
+/// Whether an error still has to be told: the same one again (each try to reconnect during an
+/// outage) is said once. `told` is cleared when the chat is joined again.
+pub(crate) fn is_news(told: &mut Option<String>, error: &str) -> bool {
+    if told.as_deref() == Some(error) {
+        return false;
+    }
+    *told = Some(error.to_string());
+    true
 }
 
 fn worker(cmds: Receiver<Cmd>, ev: Sender<Event>, ctx: egui::Context) {
@@ -170,6 +182,7 @@ fn worker(cmds: Receiver<Cmd>, ev: Sender<Event>, ctx: egui::Context) {
         badges: HashMap::new(),
         display: None,
         refused: false,
+        lost: None,
     };
     let emit = |e: Event| {
         let _ = ev.send(e);
@@ -185,7 +198,6 @@ fn worker(cmds: Receiver<Cmd>, ev: Sender<Event>, ctx: egui::Context) {
             }
         }
         if backoff > 0 {
-            emit(Event::All(ChatLine::System("Reconnecting...".into())));
             std::thread::sleep(Duration::from_secs(backoff));
         }
         let started = Instant::now();
@@ -193,7 +205,10 @@ fn worker(cmds: Receiver<Cmd>, ev: Sender<Event>, ctx: egui::Context) {
             Ok(Exit::Quit) => return,
             Ok(Exit::Reconnect) => backoff = 0,
             Err(e) => {
-                emit(Event::All(ChatLine::System(format!("Disconnected: {e}"))));
+                if is_news(&mut st.lost, &e) {
+                    emit(Event::All(ChatLine::System(format!("Disconnected: {e}"))));
+                    emit(Event::All(ChatLine::System("Reconnecting...".into())));
+                }
                 backoff = next_backoff(backoff, started.elapsed());
             }
         }
@@ -508,6 +523,10 @@ fn handle(raw: &str, st: &mut State, emit: &impl Fn(Event)) {
             }
         }
         _ => {
+            if p.cmd == "001" {
+                // connected: the next loss is news again
+                st.lost = None;
+            }
             if let Some((ch, line)) = to_line(&p) {
                 match ch {
                     Some(ch) => emit(Event::Line(ch, line)),
@@ -882,6 +901,32 @@ mod tests {
     }
 
     #[test]
+    fn an_outage_is_told_once_until_connected_again() {
+        let mut st = State {
+            channels: HashSet::new(),
+            auth: None,
+            color: None,
+            badges: HashMap::new(),
+            display: None,
+            refused: false,
+            lost: None,
+        };
+        assert!(is_news(&mut st.lost, "no network"));
+        assert!(!is_news(&mut st.lost, "no network"));
+        assert!(is_news(&mut st.lost, "closed by server"));
+        let said = std::cell::Cell::new(false);
+        handle(
+            ":tmi.twitch.tv 001 justinfan1 :Welcome, GLHF!",
+            &mut st,
+            &|e| {
+                said.set(matches!(e, Event::All(ChatLine::System(t)) if t.starts_with("Connected")))
+            },
+        );
+        assert!(said.get());
+        assert!(is_news(&mut st.lost, "closed by server"));
+    }
+
+    #[test]
     fn refused_sign_in_reads_anonymously() {
         let mut st = State {
             channels: HashSet::new(),
@@ -890,6 +935,7 @@ mod tests {
             badges: HashMap::new(),
             display: None,
             refused: true,
+            lost: None,
         };
         assert!(st.login().is_none());
         apply_offline(
@@ -997,6 +1043,7 @@ mod tests {
             badges: HashMap::new(),
             display: None,
             refused: false,
+            lost: None,
         };
         let got = std::cell::RefCell::new(Vec::new());
         let emit = |e: Event| got.borrow_mut().push(e);

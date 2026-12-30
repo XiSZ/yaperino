@@ -7,7 +7,7 @@
 //! - YouTube: the popout chat page gives a continuation; then
 //!   `youtubei/v1/live_chat/get_live_chat` is polled with it (no account needed).
 
-use crate::chat::{clock, ChatLine, Event};
+use crate::chat::{clock, is_news, next_backoff, ChatLine, Event};
 use crate::emotes::{Emote, Provider, Seg};
 use crate::platforms::Platform;
 use serde_json::Value;
@@ -113,23 +113,31 @@ pub fn kick(
             let _ = tx.send(e);
             ctx.request_repaint();
         };
+        let mut backoff = 0;
+        let mut told: Option<String> = None;
         while !stop2.load(Ordering::Relaxed) {
+            let started = Instant::now();
             // Kick says which server to use each time (Centrifugo now, Pusher before)
             let result = match crate::platforms::kick_realtime(channel_id) {
                 Ok(crate::platforms::KickRealtime::Centrifugo(url, token)) => {
-                    centrifugo_session(&group, &url, &token, chatroom_id, &stop2, &emit)
+                    centrifugo_session(&group, &url, &token, chatroom_id, &stop2, &mut told, &emit)
                 }
                 Ok(crate::platforms::KickRealtime::Pusher(url)) => {
-                    pusher_session(&group, &url, chatroom_id, &stop2, &emit)
+                    pusher_session(&group, &url, chatroom_id, &stop2, &mut told, &emit)
                 }
-                Err(_) => pusher_session(&group, KICK_PUSHER, chatroom_id, &stop2, &emit),
+                Err(_) => {
+                    pusher_session(&group, KICK_PUSHER, chatroom_id, &stop2, &mut told, &emit)
+                }
             };
             if let Err(e) = result {
-                emit(Event::Line(
-                    group.clone(),
-                    ChatLine::System(format!("Kick chat disconnected: {e}")),
-                ));
-                for _ in 0..10 {
+                if is_news(&mut told, &e) {
+                    emit(Event::Line(
+                        group.clone(),
+                        ChatLine::System(format!("Kick chat disconnected: {e}")),
+                    ));
+                }
+                backoff = next_backoff(backoff, started.elapsed());
+                for _ in 0..backoff {
                     if stop2.load(Ordering::Relaxed) {
                         return;
                     }
@@ -183,6 +191,7 @@ fn centrifugo_session(
     token: &str,
     chatroom_id: u64,
     stop: &AtomicBool,
+    told: &mut Option<String>,
     emit: &impl Fn(Event),
 ) -> Result<(), String> {
     let mut ws = crate::ws::connect(url, Duration::from_millis(250))?;
@@ -226,10 +235,13 @@ fn centrifugo_session(
                             ws.send(Message::Text(sub.to_string().into()))
                                 .map_err(|e| e.to_string())?;
                         }
-                        Some(2) => emit(Event::Line(
-                            group.to_string(),
-                            ChatLine::System("Joined Kick chat".into()),
-                        )),
+                        Some(2) => {
+                            *told = None;
+                            emit(Event::Line(
+                                group.to_string(),
+                                ChatLine::System("Joined Kick chat".into()),
+                            ));
+                        }
                         _ => {}
                     }
                     if let Some(push) = v.get("push") {
@@ -274,6 +286,7 @@ fn pusher_session(
     url: &str,
     chatroom_id: u64,
     stop: &AtomicBool,
+    told: &mut Option<String>,
     emit: &impl Fn(Event),
 ) -> Result<(), String> {
     let mut ws = crate::ws::connect(url, Duration::from_millis(250))?;
@@ -305,6 +318,7 @@ fn pusher_session(
                 if event == "pusher:ping" {
                     let _ = ws.send(Message::Text(r#"{"event":"pusher:pong","data":{}}"#.into()));
                 } else if event == "pusher_internal:subscription_succeeded" {
+                    *told = None;
                     emit(Event::Line(
                         group.to_string(),
                         ChatLine::System("Joined Kick chat".into()),
