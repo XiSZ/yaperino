@@ -92,6 +92,8 @@ fn keep_good_settings(file: &std::path::Path) {
         let _ = std::fs::copy(file, &good);
         return;
     }
+    // only the newest broken one is kept: they hold sign-ins
+    remove_broken(file);
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
@@ -99,6 +101,41 @@ fn keep_good_settings(file: &std::path::Path) {
     if reads(&good) {
         let _ = std::fs::copy(&good, file);
     }
+}
+
+/// Deletes the `app.broken-<time>.ron` files beside `file`.
+fn remove_broken(file: &std::path::Path) {
+    let Some(files) = file.parent().and_then(|d| std::fs::read_dir(d).ok()) else {
+        return;
+    };
+    for f in files.flatten() {
+        let name = f.file_name();
+        let name = name.to_string_lossy();
+        if name.starts_with("app.broken-") && name.ends_with(".ron") {
+            let _ = std::fs::remove_file(f.path());
+        }
+    }
+}
+
+/// The folder with app.ron: YAPERINO_DATA, or eframe's own.
+fn settings_dir() -> Option<PathBuf> {
+    std::env::var_os("YAPERINO_DATA")
+        .map(PathBuf::from)
+        .or_else(|| eframe::storage_dir(APP_ID))
+}
+
+/// Sign out: the spare copies of the settings still hold the sign-in, so delete them. The
+/// next quit or start makes a new app.ron.good.
+#[allow(dead_code)] // called where the accounts are signed out (settings_ui.rs)
+pub fn forget_settings_copies() {
+    if let Some(dir) = settings_dir() {
+        remove_copies(&dir.join("app.ron"));
+    }
+}
+
+fn remove_copies(file: &std::path::Path) {
+    let _ = std::fs::remove_file(file.with_extension("ron.good"));
+    remove_broken(file);
 }
 
 /// Windows parks a minimized window at -32000, -32000 (160 x 28 big). eframe saves that
@@ -251,7 +288,7 @@ fn main() -> eframe::Result<()> {
             Box::new(move |cc| Ok(Box::new(app::LiveApp::new(cc, shot)))),
         );
     }
-    let dir = data.clone().or_else(|| eframe::storage_dir(APP_ID));
+    let dir = settings_dir();
     let mut lock = None;
     if let Some(dir) = &dir {
         match one_copy::claim(dir, std::time::Duration::from_secs(15)) {
@@ -274,6 +311,7 @@ fn main() -> eframe::Result<()> {
     if let Some(dir) = &dir {
         keep_good_settings(&dir.join("app.ron"));
     }
+    let settings = dir.as_ref().map(|d| d.join("app.ron"));
     let result = eframe::run_native(
         APP_ID,
         options,
@@ -288,7 +326,12 @@ fn main() -> eframe::Result<()> {
             Ok(Box::new(app::LiveApp::new(cc, None)))
         }),
     );
-    // the settings are saved now: let the updated program have them
+    // the settings are saved now; without this the spare copy keeps an account that was
+    // signed out until the next start
+    if let Some(file) = settings {
+        keep_good_settings(&file);
+    }
+    // let the updated program have them
     drop(lock);
     update::restart();
     result
@@ -319,6 +362,7 @@ mod tests {
         );
         // cut off mid-write
         std::fs::write(&file, "{\n    \"app\": \"(x:").unwrap();
+        std::fs::write(dir.join("app.broken-1.ron"), "older").unwrap();
         super::keep_good_settings(&file);
         assert_eq!(std::fs::read_to_string(&file).unwrap(), good);
         let broken = std::fs::read_dir(&dir)
@@ -332,6 +376,10 @@ mod tests {
             })
             .count();
         assert_eq!(broken, 1);
+        // signed out: only app.ron itself stays
+        super::remove_copies(&file);
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        assert!(file.exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
