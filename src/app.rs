@@ -1680,7 +1680,7 @@ impl LiveApp {
         lines.push_back(ChatLine::System(
             "Older messages above (chat history from recent-messages.robotty.de)".into(),
         ));
-        lines.extend(tab.lines.drain(..));
+        lines.append(&mut tab.lines);
         let limit = MESSAGE_LIMIT
             .load(std::sync::atomic::Ordering::Relaxed)
             .clamp(50, 5000);
