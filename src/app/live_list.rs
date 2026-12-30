@@ -482,18 +482,13 @@ impl LiveApp {
         let Some(login) = self.info.clone() else {
             return;
         };
-        let s = self
-            .streams
-            .iter()
-            .find(|s| s.login == login)
-            .or_else(|| {
-                self.removed
-                    .iter()
-                    .map(|(s, _)| s)
-                    .find(|s| s.login == login)
-            })
-            .cloned();
-        let live = self.streams.iter().any(|s| s.login == login);
+        let now = model::now_unix();
+        // the stream, and when it went offline (now: it's still live)
+        let live = self.streams.iter().find(|s| s.login == login);
+        let found = live
+            .map(|s| (s.clone(), now))
+            .or_else(|| self.removed.iter().find(|(s, _)| s.login == login).cloned());
+        let live = live.is_some();
         let mut open = true;
         let mut act: Option<RowAction> = None;
         egui::Window::new(format!("Info: {login}"))
@@ -504,11 +499,10 @@ impl LiveApp {
             .default_pos(ctx.content_rect().center())
             .default_width(420.0)
             .show(ctx, |ui| {
-                let Some(s) = &s else {
+                let Some((s, end)) = &found else {
                     ui.label("This stream is no longer in the list.");
                     return;
                 };
-                let now = model::now_unix();
                 egui::Grid::new("info-grid")
                     .num_columns(2)
                     .spacing([12.0, 4.0])
@@ -535,7 +529,7 @@ impl LiveApp {
                         ui.label("Uptime");
                         ui.label(format!(
                             "{} (since {})",
-                            model::format_uptime(now - s.started),
+                            model::format_uptime(end - s.started),
                             chat::clock_at(s.started)
                         ));
                         ui.end_row();
