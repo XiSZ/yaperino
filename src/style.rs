@@ -884,7 +884,9 @@ fn verdict_key(line: &ChatLine, rules: u64) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     (rules, line_key(line)).hash(&mut h);
     match line {
-        ChatLine::Msg { segs, .. } => emote_only(segs).hash(&mut h),
+        // Kick, YouTube and TikTok have no message id: the same words on two platforms
+        // are two answers for a platform filter
+        ChatLine::Msg { segs, platform, .. } => (emote_only(segs), platform.label()).hash(&mut h),
         ChatLine::AutoMod(m) => m.status.hash(&mut h),
         ChatLine::System(_) => {}
     }
@@ -2122,6 +2124,27 @@ mod tests {
             held.status = "approved".into();
         }
         assert_ne!(verdict_key(&line, 1), waiting, "a held message got decided");
+
+        let said_on = |platform| ChatLine::Msg {
+            time: "12:00".into(),
+            name: "a".into(),
+            color: None,
+            text: "gg".into(),
+            action: false,
+            own: false,
+            emotes: Vec::new(),
+            badges: Vec::new(),
+            segs: Vec::new(),
+            platform,
+            msg_id: String::new(),
+            user_id: String::new(),
+            reply: None,
+        };
+        assert_ne!(
+            verdict_key(&said_on(crate::platforms::Platform::Kick), 1),
+            verdict_key(&said_on(crate::platforms::Platform::YouTube), 1),
+            "the same words on another platform"
+        );
     }
 
     #[test]
