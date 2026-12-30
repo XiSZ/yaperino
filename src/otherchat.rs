@@ -443,6 +443,38 @@ fn yt_continuation(v: &Value) -> Option<(String, u64)> {
     None
 }
 
+/// Shows the messages of an answer and says "Joined" with the first one that goes on (an ended
+/// stream still has its page, and would say "Joined" and "ended" at every try). Returns where
+/// to ask next: (continuation, wait in ms).
+fn yt_answer(
+    lc: &Value,
+    group: &str,
+    joined: &mut bool,
+    told: &mut Option<String>,
+    emit: &impl Fn(Event),
+) -> Result<(String, u64), String> {
+    let next = yt_continuation(lc);
+    if next.is_some() && !*joined {
+        *joined = true;
+        *told = None;
+        emit(Event::Line(
+            group.to_string(),
+            ChatLine::System("Joined YouTube chat (read only)".into()),
+        ));
+    }
+    for a in lc
+        .get("actions")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        if let Some(line) = yt_line(a) {
+            emit(Event::Line(group.to_string(), line));
+        }
+    }
+    next.ok_or_else(|| "the stream's chat ended".to_string())
+}
+
 pub fn youtube(group: String, video_id: String, tx: Sender<Event>, ctx: egui::Context) -> Reader {
     let stop = Arc::new(AtomicBool::new(false));
     let stop2 = stop.clone();
@@ -452,15 +484,14 @@ pub fn youtube(group: String, video_id: String, tx: Sender<Event>, ctx: egui::Co
             ctx.request_repaint();
         };
         // the same error again (an ended stream, every 30 s) is said once
-        let mut last: Option<String> = None;
+        let mut told: Option<String> = None;
         while !stop2.load(Ordering::Relaxed) {
-            if let Err(e) = youtube_session(&group, &video_id, &stop2, &emit) {
-                if last.as_deref() != Some(e.as_str()) {
+            if let Err(e) = youtube_session(&group, &video_id, &stop2, &mut told, &emit) {
+                if is_news(&mut told, &e) {
                     emit(Event::Line(
                         group.clone(),
                         ChatLine::System(format!("YouTube chat: {e}")),
                     ));
-                    last = Some(e);
                 }
                 for _ in 0..30 {
                     if stop2.load(Ordering::Relaxed) {
@@ -478,6 +509,7 @@ fn youtube_session(
     group: &str,
     video: &str,
     stop: &AtomicBool,
+    told: &mut Option<String>,
     emit: &impl Fn(Event),
 ) -> Result<(), String> {
     let agent = agent();
@@ -504,10 +536,7 @@ fn youtube_session(
     let mut cont = between(&page, "\"continuation\":\"", "\"")
         .ok_or("chat is off for this stream")?
         .to_string();
-    emit(Event::Line(
-        group.to_string(),
-        ChatLine::System("Joined YouTube chat (read only)".into()),
-    ));
+    let mut joined = false;
     let url = format!(
         "https://www.youtube.com/youtubei/v1/live_chat/get_live_chat?key={key}&prettyPrint=false"
     );
@@ -536,17 +565,7 @@ fn youtube_session(
         else {
             return Err("the stream's chat ended".into());
         };
-        for a in lc
-            .get("actions")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-        {
-            if let Some(line) = yt_line(a) {
-                emit(Event::Line(group.to_string(), line));
-            }
-        }
-        let (next, wait) = yt_continuation(lc).ok_or("the stream's chat ended")?;
+        let (next, wait) = yt_answer(lc, group, &mut joined, told, emit)?;
         cont = next;
         let until = Instant::now() + Duration::from_millis(wait.clamp(1000, 10000));
         while Instant::now() < until {
@@ -562,6 +581,26 @@ fn youtube_session(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn youtube_is_joined_once_an_answer_goes_on() {
+        let lines = std::cell::Cell::new(0);
+        let emit = |_: Event| lines.set(lines.get() + 1);
+        let (mut joined, mut told) = (false, Some("the stream's chat ended".to_string()));
+        let ended = serde_json::json!({});
+        assert!(yt_answer(&ended, "g", &mut joined, &mut told, &emit).is_err());
+        assert!(!joined && told.is_some() && lines.get() == 0);
+
+        let goes_on = serde_json::json!({"continuations": [
+            {"timedContinuationData": {"continuation": "next", "timeoutMs": 1000}}
+        ]});
+        for _ in 0..2 {
+            let r = yt_answer(&goes_on, "g", &mut joined, &mut told, &emit);
+            assert_eq!(r, Ok(("next".to_string(), 1000)));
+        }
+        assert!(joined && told.is_none());
+        assert_eq!(lines.get(), 1);
+    }
 
     #[test]
     fn kick_emote_tokens() {
