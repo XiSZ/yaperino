@@ -669,7 +669,10 @@ impl Plugins {
                 }
                 let _ = l.lua.remove_registry_value(k);
             }
-            while let Ok(d) = l.http_rx.try_recv() {
+            // only what is finished by now: a callback that asks again while too many requests
+            // run fails at once, and waiting for that here would never end
+            let done: Vec<HttpDone> = l.http_rx.try_iter().collect();
+            for d in done {
                 let Some(keys) = l.pending.borrow_mut().remove(&d.id) else {
                     continue;
                 };
@@ -773,6 +776,50 @@ mod tests {
         assert!(p.log.iter().any(|l| l.contains("loaded")));
         let _ = std::fs::remove_dir_all(&dir);
     }
+    #[test]
+    fn a_request_retried_from_its_error_waits_for_the_next_frame() {
+        let dir =
+            std::env::temp_dir().join(format!("yaperino-plugin-retry-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("info.json"),
+            r#"{"name":"Retry","permissions":[{"type":"Network"}]}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("init.lua"),
+            r#"
+            local tries = 0
+            local function ask()
+                tries = tries + 1
+                if tries > 20 then return end
+                local r = c2.HTTPRequest.create(c2.HTTPMethod.Get, "http://127.0.0.1:1/")
+                r:on_error(function() c2.log(c2.LogLevel.Info, "failed"); ask() end)
+                r:execute()
+            end
+            c2.register_command("/ask", ask)
+            "#,
+        )
+        .unwrap();
+        let info = read_info(&dir);
+        let mut p = Plugins::default();
+        p.load(&info).unwrap();
+        // as many requests as allowed are running, so every new one fails at once (and
+        // nothing here goes to the network)
+        for i in 0..MAX_HTTP as u64 {
+            let busy = p.loaded[&info.id].pending.clone();
+            busy.borrow_mut().insert(1000 + i, [None, None, None]);
+        }
+        p.run_command("/ask", "chan").unwrap();
+        let failed = |p: &Plugins| p.log.iter().filter(|l| l.contains("failed")).count();
+        p.poll();
+        assert_eq!(failed(&p), 1);
+        p.poll();
+        assert_eq!(failed(&p), 2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn timers_files_and_permissions() {
         let dir =
