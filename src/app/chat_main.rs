@@ -168,6 +168,10 @@ impl LiveApp {
                         *k = key.to_string();
                     }
                 }
+                // a channel already in this tab isn't shown twice
+                let mut seen = false;
+                pg.splits
+                    .retain(|k| k != key || !std::mem::replace(&mut seen, true));
             }
             let still = |pg: &TabPage| pg.splits.contains(&target);
             if !self.pages.iter().any(still) && !self.popups.iter().any(|(_, pg)| still(pg)) {
@@ -3747,6 +3751,18 @@ mod action_tests {
             send(&mut app, "kick:slug", "/hi", Platform::Twitch),
             "sent: hi slug_tv"
         );
+    }
+
+    #[test]
+    fn changing_to_an_open_channel_shows_it_once() {
+        let mut app = sample_app();
+        let keys: Vec<String> = app.chats.iter().map(|t| t.login.clone()).collect();
+        assert_eq!(app.pages[0].splits, keys[..2]);
+        // Ctrl+R in the first split, to the channel of the split beside it
+        app.change_channel = Some(keys[0].clone());
+        app.open_chat(&keys[1], &keys[1]);
+        assert_eq!(app.pages[0].splits, keys[1..2]);
+        assert_eq!(app.chats[app.active_chat].login, keys[1]);
     }
 
     #[test]

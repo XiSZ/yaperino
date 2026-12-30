@@ -1882,6 +1882,9 @@ impl LiveApp {
                 chat.send(Cmd::Part(tw));
             }
         }
+        if i < self.active_chat {
+            self.active_chat -= 1;
+        }
         if self.active_chat >= self.chats.len() {
             self.active_chat = self.chats.len().saturating_sub(1);
         }
