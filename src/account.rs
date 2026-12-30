@@ -134,8 +134,18 @@ pub fn parse_login_info(text: &str) -> Option<SavedDevice> {
 }
 
 /// Checks a new login with Twitch and fills in its name, id and client id.
+/// Runs off the UI thread: it waits and asks again when Twitch can't be reached, because a
+/// device sign-in the person just approved can't be fetched a second time.
 pub fn complete(mut saved: SavedDevice) -> Result<SavedDevice, String> {
-    match validate(&saved.token) {
+    let mut check = validate(&saved.token);
+    for _ in 0..3 {
+        if !matches!(check, Check::Error(_)) {
+            break;
+        }
+        std::thread::sleep(Duration::from_secs(3));
+        check = validate(&saved.token);
+    }
+    match check {
         Check::Valid(v) => {
             if !saved.client_id.is_empty()
                 && !v.client_id.is_empty()
@@ -185,8 +195,11 @@ pub fn validate(token: &str) -> Check {
         .call();
     match resp {
         Ok(mut r) => {
-            if r.status() == 401 {
-                return Check::Invalid;
+            match r.status().as_u16() {
+                200 => {}
+                401 => return Check::Invalid,
+                // too many requests, or trouble at Twitch: says nothing about the token
+                n => return Check::Error(format!("Twitch answered {n}")),
             }
             match r.body_mut().read_json::<Value>() {
                 Ok(v) if v.get("login").is_some() => {
@@ -253,13 +266,15 @@ pub fn device_poll(client_id: &str, device_code: &str) -> Poll {
         ("device_code", device_code),
         ("grant_type", "urn:ietf:params:oauth:grant-type:device_code"),
     ]);
-    let mut r = match r {
-        Ok(r) => r,
-        Err(e) => return Poll::Failed(e.to_string()),
+    // a network blip or trouble at Twitch: the code is still good, so ask again
+    let Ok(mut r) = r else {
+        return Poll::Pending;
     };
-    let v: Value = match r.body_mut().read_json() {
-        Ok(v) => v,
-        Err(e) => return Poll::Failed(e.to_string()),
+    if is_temporary(r.status().as_u16()) {
+        return Poll::Pending;
+    }
+    let Ok(v) = r.body_mut().read_json::<Value>() else {
+        return Poll::Pending;
     };
     if let Some(tok) = v.get("access_token").and_then(Value::as_str) {
         return Poll::Done(SavedDevice {
@@ -285,8 +300,25 @@ pub fn device_poll(client_id: &str, device_code: &str) -> Poll {
     }
 }
 
+/// Why a saved sign-in gave no account.
+#[derive(Debug, PartialEq)]
+pub enum Problem {
+    /// It's over: the person has to sign in again.
+    Ended(String),
+    /// Twitch couldn't be asked (network, or trouble at Twitch): try again later.
+    Temporary(String),
+}
+
+const EXPIRED: &str = "Twitch sign-in expired; please sign in again";
+
+/// Answers that say nothing about the sign-in itself.
+fn is_temporary(status: u16) -> bool {
+    matches!(status, 408 | 429 | 500..)
+}
+
 /// Renews a device-login token with its refresh token.
-pub fn device_refresh(saved: &SavedDevice) -> Result<SavedDevice, String> {
+fn device_refresh(saved: &SavedDevice) -> Result<SavedDevice, Problem> {
+    let temporary = |e: ureq::Error| Problem::Temporary(format!("Couldn't renew the sign-in: {e}"));
     let mut r = agent()
         .post(TOKEN_URL)
         .send_form([
@@ -294,8 +326,15 @@ pub fn device_refresh(saved: &SavedDevice) -> Result<SavedDevice, String> {
             ("grant_type", "refresh_token"),
             ("refresh_token", saved.refresh.as_str()),
         ])
-        .map_err(|e| e.to_string())?;
-    let v: Value = r.body_mut().read_json().map_err(|e| e.to_string())?;
+        .map_err(temporary)?;
+    let status = r.status().as_u16();
+    renewed(saved, status, r.body_mut().read_json().ok())
+}
+
+/// Reads Twitch's answer to a renewal. A dead refresh token gets a 400 or 401: that one must
+/// end in "sign in again", never in trying for ever.
+fn renewed(saved: &SavedDevice, status: u16, body: Option<Value>) -> Result<SavedDevice, Problem> {
+    let v = body.unwrap_or_default();
     match v.get("access_token").and_then(Value::as_str) {
         Some(t) => Ok(SavedDevice {
             token: t.to_string(),
@@ -306,33 +345,42 @@ pub fn device_refresh(saved: &SavedDevice) -> Result<SavedDevice, String> {
                 .to_string(),
             ..saved.clone()
         }),
-        None => Err("Twitch sign-in expired; please sign in again".into()),
+        None if (400..500).contains(&status) && !is_temporary(status) => {
+            Err(Problem::Ended(EXPIRED.into()))
+        }
+        None => Err(Problem::Temporary(format!(
+            "Couldn't renew the sign-in: Twitch answered {status}"
+        ))),
     }
 }
 
 /// Turns a saved device sign-in into an account, renewing it when needed. `saved` gets the
 /// renewed tokens even when a later step fails: Twitch's refresh token works only once, so
 /// losing the new one would sign the account out.
-pub fn from_device(saved: &mut SavedDevice) -> Result<Account, String> {
+pub fn from_device(saved: &mut SavedDevice) -> Result<Account, Problem> {
     if !crate::secret::is_usable(&saved.token) || !crate::secret::is_usable(&saved.refresh) {
-        return Err("This sign-in was saved by another Windows user or PC; sign in again".into());
+        return Err(Problem::Ended(
+            "This sign-in was saved by another Windows user or PC; sign in again".into(),
+        ));
     }
+    let unchecked = |e: String| Problem::Temporary(format!("Couldn't check the sign-in: {e}"));
     let v = match validate(&saved.token) {
         Check::Valid(v) => v,
         Check::Invalid if saved.refresh.is_empty() => {
-            return Err(format!(
+            return Err(Problem::Ended(format!(
                 "The sign-in for {} has ended; sign in again",
                 saved.username
-            ));
+            )));
         }
         Check::Invalid => {
             *saved = device_refresh(saved)?;
             match validate(&saved.token) {
                 Check::Valid(v) => v,
-                _ => return Err("Twitch sign-in expired; please sign in again".into()),
+                Check::Invalid => return Err(Problem::Ended(EXPIRED.into())),
+                Check::Error(e) => return Err(unchecked(e)),
             }
         }
-        Check::Error(e) => return Err(format!("Couldn't check the sign-in: {e}")),
+        Check::Error(e) => return Err(unchecked(e)),
     };
     saved.username = v.login.clone();
     saved.user_id = v.user_id.clone();
@@ -373,5 +421,36 @@ mod tests {
             ("abc123", "cid", "someone", "42")
         );
         assert!(parse_login_info("nothing here").is_none());
+    }
+
+    #[test]
+    fn only_a_refused_renewal_ends_the_sign_in() {
+        let old = SavedDevice {
+            token: "old".into(),
+            refresh: "r1".into(),
+            username: "me".into(),
+            ..Default::default()
+        };
+        let json = |s: &str| serde_json::from_str::<Value>(s).ok();
+        let new = renewed(
+            &old,
+            200,
+            json(r#"{"access_token":"new","refresh_token":"r2"}"#),
+        )
+        .unwrap();
+        assert_eq!(
+            (&*new.token, &*new.refresh, &*new.username),
+            ("new", "r2", "me")
+        );
+        // a dead refresh token
+        for status in [400, 401] {
+            let r = renewed(&old, status, json(r#"{"message":"Invalid refresh token"}"#));
+            assert!(matches!(r, Err(Problem::Ended(_))), "{status}");
+        }
+        // Twitch is busy or down, or something else answered (a hotel's sign-in page)
+        for (status, body) in [(429, "{}"), (503, "<html>"), (500, "{}"), (200, "<html>")] {
+            let r = renewed(&old, status, json(body));
+            assert!(matches!(r, Err(Problem::Temporary(_))), "{status}");
+        }
     }
 }

@@ -129,8 +129,13 @@ fn tab_key(p: Platform, name: &str) -> String {
 
 /// Results from the account loader and the device sign-in, which run off the UI thread.
 enum AccountMsg {
-    /// The account, and the saved sign-in with any renewed tokens (kept even on an error).
-    Loaded(Result<Account, String>, Option<SavedDevice>),
+    /// The account, the saved sign-in that was checked, and the same with any renewed tokens
+    /// (kept even on an error).
+    Loaded(
+        Box<Result<Account, account::Problem>>,
+        SavedDevice,
+        SavedDevice,
+    ),
     DeviceCode {
         device_code: String,
         user_code: String,
@@ -232,6 +237,8 @@ pub struct LiveApp {
     account_status: String,
     account_loading: bool,
     last_account_load: Option<Instant>,
+    /// Twitch couldn't be asked about the sign-in: ask again in a minute.
+    account_retry: bool,
     followed_live: Option<usize>,
     acc_tx: Sender<AccountMsg>,
     acc_rx: Receiver<AccountMsg>,
@@ -504,6 +511,7 @@ impl LiveApp {
             account_status: "Not signed in".into(),
             account_loading: false,
             last_account_load: None,
+            account_retry: false,
             followed_live: None,
             acc_tx,
             acc_rx,
@@ -777,11 +785,11 @@ impl LiveApp {
 
     /// Loads the account in the background (validating it with Twitch).
     fn load_account(&mut self) {
-        if self.demo || self.account_loading {
+        if self.demo {
             return;
         }
-        let mode = self.settings.account;
-        if mode == AccountMode::Off {
+        self.account_retry = false;
+        if self.settings.account == AccountMode::Off {
             self.account = None;
             self.account_status = "Not signed in (read-only chat)".into();
             self.apply_account();
@@ -800,18 +808,20 @@ impl LiveApp {
             self.refresh();
             return;
         };
+        // one check at a time; when it's done `poll_account` sees that another account was
+        // chosen meanwhile and comes back here
+        if self.account_loading {
+            return;
+        }
         self.account_loading = true;
         self.last_account_load = Some(Instant::now());
         self.account_status = "Checking sign-in...".into();
         let tx = self.acc_tx.clone();
         let ctx = self.ctx.clone();
         std::thread::spawn(move || {
-            let mut saved = saved;
-            let r = match mode {
-                AccountMode::Moltorino | AccountMode::Device => account::from_device(&mut saved),
-                AccountMode::Off => Err("off".into()),
-            };
-            let _ = tx.send(AccountMsg::Loaded(r, Some(saved)));
+            let mut new = saved.clone();
+            let r = account::from_device(&mut new);
+            let _ = tx.send(AccountMsg::Loaded(Box::new(r), saved, new));
             ctx.request_repaint();
         });
     }
@@ -849,11 +859,7 @@ impl LiveApp {
 
     /// The current saved account (by name; else the first).
     fn current_saved(&self) -> Option<SavedDevice> {
-        let list = &self.settings.twitch_accounts;
-        list.iter()
-            .find(|a| a.username == self.settings.current_twitch)
-            .or_else(|| list.first())
-            .cloned()
+        current_twitch(&self.settings).cloned()
     }
 
     /// Adds or replaces an account and makes it current.
@@ -893,23 +899,17 @@ impl LiveApp {
     fn poll_account(&mut self) {
         while let Ok(msg) = self.acc_rx.try_recv() {
             match msg {
-                AccountMsg::Loaded(r, saved) => {
+                AccountMsg::Loaded(r, old, new) => {
                     self.account_loading = false;
-                    // keep renewed tokens, also when the check after renewing failed; by user
-                    // id, which stays the same when the account is renamed
-                    if let Some(s) = saved {
-                        if let Some(e) = self.settings.twitch_accounts.iter_mut().find(|a| {
-                            if a.user_id.is_empty() || s.user_id.is_empty() {
-                                a.username == s.username
-                            } else {
-                                a.user_id == s.user_id
-                            }
-                        }) {
-                            self.save_now |= *e != s;
-                            *e = s;
-                        }
+                    self.save_now |= old != new;
+                    let new_token = new.token.clone();
+                    if !keep_checked(&mut self.settings, &old, new) {
+                        // signed out, or another account or a newer sign-in since: this answer
+                        // is about the past
+                        self.load_account();
+                        continue;
                     }
-                    match r {
+                    match *r {
                         Ok(acc) => {
                             self.settings.current_twitch = acc.login.clone();
                             let mut status = format!("Signed in as {}", acc.login);
@@ -922,9 +922,18 @@ impl LiveApp {
                             self.account_status = status;
                             self.account = Some(acc);
                         }
-                        Err(e) => {
+                        Err(account::Problem::Ended(e)) => {
                             self.account = None;
                             self.account_status = e;
+                        }
+                        Err(account::Problem::Temporary(e)) => {
+                            self.account_retry = true;
+                            self.account_status = format!("{e}. Trying again in a minute.");
+                            // no answer isn't a sign-out: go on with the account in use
+                            self.account = self.account.take().filter(|a| a.token == old.token);
+                            if let Some(a) = &mut self.account {
+                                a.token = new_token;
+                            }
                         }
                     }
                     self.apply_account();
@@ -1200,7 +1209,7 @@ impl LiveApp {
                 }
             }
         }
-        if reload {
+        if reload || self.account_retry {
             // Moltorino keeps its sign-in fresh while it runs: read it again
             self.reload_account_soon();
         }
@@ -2650,6 +2659,32 @@ fn collapse_repeat(last: &mut ChatLine, new: &ChatLine) -> bool {
 static MESSAGE_LIMIT: std::sync::atomic::AtomicUsize =
     std::sync::atomic::AtomicUsize::new(MAX_CHAT_LINES);
 
+/// The saved Twitch account in use (by name; else the first).
+fn current_twitch(settings: &Settings) -> Option<&SavedDevice> {
+    let list = &settings.twitch_accounts;
+    list.iter()
+        .find(|a| a.username == settings.current_twitch)
+        .or_else(|| list.first())
+}
+
+/// Stores a checked sign-in (`new`, perhaps with renewed tokens) over the one that was checked
+/// (`old`), and says whether that one is still the account in use. The tokens are kept even if
+/// it isn't: a refresh token may work only once, so losing the new one signs the account out.
+/// A sign-in that was removed or replaced meanwhile stays removed or replaced.
+fn keep_checked(settings: &mut Settings, old: &SavedDevice, new: SavedDevice) -> bool {
+    let same = |a: &SavedDevice| a.token == old.token && a.client_id == old.client_id;
+    let current =
+        settings.account != AccountMode::Off && current_twitch(settings).is_some_and(same);
+    if let Some(e) = settings.twitch_accounts.iter_mut().find(|a| same(a)) {
+        // the account may have been renamed
+        if settings.current_twitch == e.username {
+            settings.current_twitch = new.username.clone();
+        }
+        *e = new;
+    }
+    current
+}
+
 fn push_line(tab: &mut ChatTab, mut line: ChatLine, store: &Store) {
     let limit = MESSAGE_LIMIT
         .load(std::sync::atomic::Ordering::Relaxed)
@@ -2959,6 +2994,50 @@ impl eframe::App for LiveApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_checked_sign_in_never_overrides_a_newer_choice() {
+        let dev = |name: &str, token: &str| SavedDevice {
+            username: name.into(),
+            token: token.into(),
+            ..Default::default()
+        };
+        let base = Settings {
+            account: AccountMode::Device,
+            twitch_accounts: vec![dev("a", "a1"), dev("b", "b1")],
+            current_twitch: "a".into(),
+            ..Default::default()
+        };
+        let tokens = |s: &Settings| -> Vec<String> {
+            s.twitch_accounts.iter().map(|a| a.token.clone()).collect()
+        };
+        // renewed, and renamed on Twitch
+        let mut s = base.clone();
+        assert!(keep_checked(&mut s, &dev("a", "a1"), dev("a_new", "a2")));
+        assert_eq!(tokens(&s), ["a2", "b1"]);
+        assert_eq!(s.current_twitch, "a_new");
+        // switched to b while a was renewed: a keeps its new token, b stays chosen
+        let mut s = base.clone();
+        s.current_twitch = "b".into();
+        assert!(!keep_checked(&mut s, &dev("a", "a1"), dev("a", "a2")));
+        assert_eq!(tokens(&s), ["a2", "b1"]);
+        assert_eq!(s.current_twitch, "b");
+        // turned anonymous meanwhile
+        let mut s = base.clone();
+        s.account = AccountMode::Off;
+        assert!(!keep_checked(&mut s, &dev("a", "a1"), dev("a", "a2")));
+        assert_eq!(tokens(&s), ["a2", "b1"]);
+        // signed in again meanwhile: the fresh token wins
+        let mut s = base.clone();
+        s.twitch_accounts[0].token = "fresh".into();
+        assert!(!keep_checked(&mut s, &dev("a", "a1"), dev("a", "a2")));
+        assert_eq!(tokens(&s), ["fresh", "b1"]);
+        // removed meanwhile: stays removed
+        let mut s = base.clone();
+        s.twitch_accounts.remove(0);
+        assert!(!keep_checked(&mut s, &dev("a", "a1"), dev("a", "a2")));
+        assert_eq!(tokens(&s), ["b1"]);
+    }
 
     #[test]
     fn closing_a_tab_before_the_shown_one_keeps_it_shown() {
